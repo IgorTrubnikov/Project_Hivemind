@@ -2,7 +2,18 @@ extends Node2D
 
 const FIELD := Rect2(68,70,1144,580)
 const CENTER := Vector2(640,360)
-const BOSS_AT := 60.0
+const Evolution := preload("res://evolution.gd")
+const Waves := preload("res://waves.gd")
+const FORMS := preload("res://assets/evolution.png")
+const NEW_REGIONS := [Rect2(0,0,627,557),Rect2(640,0,611,571),
+	Rect2(0,590,621,614),Rect2(627,581,627,630)]
+const MODE_RECT := Rect2(443,480,170,60)
+var quick := false
+var evolution := Evolution.new()
+var waves := Waves.new()
+var elites_killed := 0
+var boss_at := Waves.BOSS_TIME
+var boss_health := 6000.0
 const MINT := Color("72ffda")
 const RED := Color("ff3752")
 const BONE := Color("f0e5d1")
@@ -26,6 +37,8 @@ enum State { FLY, PIN, RETURN }
 class Enemy:
 	var pos: Vector2
 	var kind: int
+	var elite := false
+	var max_hp: float
 	var hp: float
 	var radius: float
 	var cooldown := 1.2
@@ -83,7 +96,6 @@ const AMBER := Color("ffad43")
 const REAPER_TEXTURE := preload("res://assets/reaper.png")
 const WINDUP := .84
 const RUSH := .4
-const PULSE_RADIUS := 155.0
 var next_reaper := 15.0
 var best_chain := 0
 var interrupts := 0
@@ -112,6 +124,11 @@ func _ready():
 	init_art()
 
 func start():
+	waves = Waves.new()
+	evolution = Evolution.new()
+	elites_killed = 0
+	boss_at = 60.0 if quick else Waves.BOSS_TIME
+	boss_health = BOSS_HP if quick else 6000.0
 	pos = CENTER
 	enemies.clear()
 	needles.clear()
@@ -177,10 +194,16 @@ func _unhandled_input(event):
 		auto_fire = not auto_fire
 	match mode:
 		Mode.TITLE, Mode.DEAD, Mode.WON:
-			if key in [KEY_ENTER, KEY_R] or (click and button_rect().has_point(get_local_mouse_position())):
+			if mode == Mode.TITLE and (key == KEY_TAB or (click and MODE_RECT.has_point(get_local_mouse_position()))):
+				quick = not quick
+			elif mode != Mode.TITLE and key == KEY_ESCAPE:
+				mode = Mode.TITLE
+			elif key in [KEY_ENTER, KEY_R] or (click and button_rect().has_point(get_local_mouse_position())):
 				start()
 		Mode.PAUSE:
-			if key in [KEY_ESCAPE, KEY_ENTER] or (click and button_rect().has_point(get_local_mouse_position())):
+			if key == KEY_T:
+				mode = Mode.TITLE
+			elif key in [KEY_ESCAPE, KEY_ENTER] or (click and button_rect().has_point(get_local_mouse_position())):
 				mode = Mode.LIVE
 		Mode.LIVE:
 			if key == KEY_ESCAPE:
@@ -243,17 +266,7 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 	if elapsed >= next_beat:
 		next_beat = elapsed + (.68 if nurse else 1.2)
 		audio.play("heart",-14)
-	spawn_cd -= dt
-	if elapsed >= next_reaper and elapsed < BOSS_AT-4 and enemies.size() < 55:
-		spawn(Kind.REAPER)
-		next_reaper += 10
-	if elapsed >= BOSS_AT and not nurse:
-		spawn(Kind.NURSE)
-		bullets.clear()
-		audio.play("roar",-3)
-	if spawn_cd <= 0 and enemies.size() < 55:
-		spawn_cd = 2.8 if nurse else maxf(.37,1.15-elapsed*.014)
-		spawn(Kind.EYE if elapsed>8 and randf()<.23 and not nurse else Kind.CRAWLER)
+	direct_encounter(dt)
 	move_enemies(dt)
 	move_needles(dt)
 	for b in bullets.duplicate():
@@ -288,7 +301,48 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		mode = Mode.PICK
 		audio.play("grow")
 
+func direct_encounter(dt: float):
+	spawn_cd -= dt
+	if elapsed >= boss_at and not nurse:
+		spawn(Kind.NURSE)
+		bullets.clear()
+		audio.play("roar",-3)
+	if quick or nurse:
+		if elapsed >= next_reaper and elapsed < boss_at-4 and enemies.size() < 55:
+			spawn(Kind.REAPER)
+			next_reaper += 10
+		if spawn_cd <= 0 and enemies.size() < 55:
+			spawn_cd = 2.8 if nurse else maxf(.37,1.15-elapsed*.014)
+			spawn(Kind.EYE if elapsed>8 and randf()<.23 and not nurse else Kind.CRAWLER)
+		return
+	if waves.advance(elapsed):
+		hp = mini(max_hp,hp+1)
+		bullets.clear()
+		invuln = maxf(invuln,1.25)
+		next_reaper = elapsed+12
+		spawn_cd = 1.5
+		audio.play("grow")
+	if enemies.size() >= 55:
+		return
+	var w := waves.index
+	if waves.elite_due(elapsed):
+		waves.elite_spawned = true
+		spawn(Kind.EYE if w%2 else Kind.REAPER,true)
+		audio.play("roar")
+	elif waves.local_time(elapsed) < Waves.DURATION-3:
+		if elapsed >= next_reaper:
+			spawn(Kind.REAPER)
+			next_reaper += Waves.REAPER_DELAY[w]
+		elif spawn_cd <= 0:
+			spawn_cd = Waves.INTERVAL[w]
+			spawn(Kind.EYE if elapsed > 8 and randf()<Waves.EYES[w] else Kind.CRAWLER)
+
 func pick(id: int):
+	var previous := evolution.form
+	evolution.acquire(id)
+	if evolution.form != previous:
+		mark(pos,Evolution.NAMES[evolution.form].to_upper(),Evolution.COLORS[evolution.form])
+		audio.play("grow")
 	match id:
 		0: recall_power *= 1.6
 		1: capacity += 6
@@ -388,14 +442,14 @@ func return_hit(n: Needle, e: Enemy, rear: bool):
 			hit_stop = .04
 		if count == threshold:
 			pulses += 1
-			rings.append({"p":pos,"life":.32})
+			rings.append({"p":pos,"life":.32,"radius":evolution.pulse_radius()})
 			mark(pos,"РЕЗОНАНС",MINT)
 			for b in bullets.duplicate():
-				if pos.distance_to(b.p) <= PULSE_RADIUS:
+				if pos.distance_to(b.p) <= evolution.pulse_radius():
 					bullets.erase(b)
 			if discharge:
 				for other in enemies.duplicate():
-					if other.pos.distance_to(pos) <= PULSE_RADIUS+other.radius:
+					if other.pos.distance_to(pos) <= evolution.pulse_radius()+other.radius:
 						hit(other,32)
 			shake = 5
 			hit_stop = .055
@@ -405,7 +459,7 @@ func return_hit(n: Needle, e: Enemy, rear: bool):
 	if e.kind in [Kind.CRAWLER,Kind.EYE]:
 		e.knock = n.dir*160
 	if e.hp > 0:
-		hit(e,recall_power * (2.5 if rear else 1.0))
+		hit(e,recall_power * evolution.return_multiplier() * (2.5 if rear else 1.0))
 
 func hit(e: Enemy, amount: float):
 	e.hp -= amount
@@ -414,7 +468,13 @@ func hit(e: Enemy, amount: float):
 	if e.hp <= 0:
 		enemies.erase(e)
 		kills += 1
-		xp += [1,2,1,3][e.kind]
+		xp += 7 if e.elite else [1,2,1,3][e.kind]
+		var fed := evolution.feeds()
+		if e.elite:
+			elites_killed += 1
+			mark(e.pos,"ЭЛИТА  +7 ОПЫТА",AMBER)
+		if fed or e.elite:
+			hp = mini(max_hp,hp+int(fed)+int(e.elite))
 		burst(e.pos,RED,16)
 		audio.play("impact",-12)
 
@@ -434,15 +494,24 @@ func burst(point: Vector2, color: Color, count: int):
 
 const BOSS_HP := 3400.0
 
-func spawn(kind: int):
+func spawn(kind: int, elite := false):
 	var e := Enemy.new()
 	e.kind = kind
 	e.radius = [17,21,61,26][kind]
-	e.hp = [23,36,BOSS_HP,72][kind]
+	e.hp = [23,36,boss_health,72][kind]
+	e.elite = elite
+	if elite:
+		e.radius = 38
+		e.hp = 270 + waves.index*55
+	elif not quick and kind != Kind.NURSE:
+		e.hp *= 1+waves.index*.15
+	e.max_hp = e.hp
 	var side := Vector2.RIGHT.rotated(randf()*TAU)
 	e.pos = CENTER+side*minf(570/maxf(.001,absf(side.x)),282/maxf(.001,absf(side.y)))
 	if e.pos.distance_to(pos)<280:
 		e.pos = CENTER*2-e.pos
+	if elite:
+		e.pos = e.pos.clamp(Vector2(138,140),Vector2(1142,580))
 	if kind == Kind.NURSE:
 		nurse = e
 		e.pos = Vector2(970 if pos.x<640 else 310,270)
@@ -464,9 +533,15 @@ func move_enemies(dt: float):
 			Kind.EYE:
 				e.pos += (e.face*clampf(dist-290,-65,80)+e.face.orthogonal()*48)*dt
 				if e.cooldown <= 0:
-					e.cooldown = 2.6
-					for j in range(-1,2):
-						pellet(e,e.face.rotated(j*.21),168)
+					if e.elite:
+						e.cooldown = 1.65
+						e.volley += 1
+						for j in 14:
+							pellet(e,Vector2.RIGHT.rotated(j*TAU/14+e.volley*.22),132)
+					else:
+						e.cooldown = 2.6
+						for j in range(-1,2):
+							pellet(e,e.face.rotated(j*.21),168)
 			Kind.REAPER:
 				reaper_ai(e,dist,dt)
 			Kind.NURSE:
@@ -477,7 +552,7 @@ func move_enemies(dt: float):
 					var overlap := other.radius+e.radius-e.pos.distance_to(other.pos)
 					if overlap > 0:
 						e.pos += other.pos.direction_to(e.pos)*overlap*dt*6
-		var margin := 36 if e.kind == Kind.NURSE else 0
+		var margin := 42 if e.kind == Kind.NURSE or e.elite else 0
 		e.pos = e.pos.clamp(FIELD.position+Vector2.ONE*margin,FIELD.end-Vector2.ONE*margin)
 		if e.pos.distance_to(pos)<e.radius+9:
 			hurt()
@@ -492,18 +567,22 @@ func reaper_ai(e: Enemy, dist: float, dt: float):
 			e.pos = e.pos.move_toward(e.target,1350*dt)
 			if e.pos == e.target or e.charge <= 0:
 				e.charge = 0
+				if e.elite:
+					for j in range(-3,4):
+						pellet(e,(-e.rush_dir).rotated(j*.34),180)
 				e.stagger = .55
 				e.cooldown = 1.75
 	elif dist <= 420 and e.cooldown <= 0 and dist > 1:
 		e.rush_dir = e.face
-		e.target = (pos+e.face*100).clamp(FIELD.position,FIELD.end)
+		var edge := Vector2.ONE*42 if e.elite else Vector2.ZERO
+		e.target = (pos+e.face*100).clamp(FIELD.position+edge,FIELD.end-edge)
 		e.charge = WINDUP+RUSH
 		audio.play("warn",-9)
 	else:
 		e.pos += e.face*118*dt
 
 func boss_ai(e: Enemy, dist: float, dt: float):
-	if e.phase == 1 and e.hp < BOSS_HP/2:
+	if e.phase == 1 and e.hp < e.max_hp/2:
 		e.phase = 2
 		e.cooldown = .8
 		e.volley = 0
@@ -557,14 +636,22 @@ func glow(point: Vector2, size: float, tint: Color):
 	draw_texture_rect(halo,Rect2(point-Vector2.ONE*size,Vector2.ONE*size*2),false,tint)
 
 func actor(id: int, point: Vector2, size: float, facing: Vector2, flash := false):
-	var is_reaper := id == 4
-	var rect: Rect2 = Rect2(Vector2.ZERO,REAPER_TEXTURE.get_size()) if is_reaper else REGIONS[id]
+	var texture: Texture2D = ATLAS
+	var rect: Rect2
+	if id >= 5:
+		texture = FORMS
+		rect = NEW_REGIONS[id-5]
+	elif id == 4:
+		texture = REAPER_TEXTURE
+		rect = Rect2(Vector2.ZERO,texture.get_size())
+	else:
+		rect = REGIONS[id]
 	var scale_factor := size/rect.size.y
 	glow(point+Vector2(2,8),size*.63,Color(0,0,0,.95))
 	draw_set_transform(point,facing.angle()-PI/2)
 	var extent := rect.size*scale_factor
 	var tint := Color(2.6,2.6,2.6) if flash else Color.WHITE
-	draw_texture_rect_region(REAPER_TEXTURE if is_reaper else ATLAS,Rect2(-extent*.5,extent),rect,tint)
+	draw_texture_rect_region(texture,Rect2(-extent*.5,extent),rect,tint)
 	draw_set_transform(Vector2.ZERO)
 
 func label_at(s: String, x: float, y: float, size: int, color := BONE, center := false):
@@ -579,13 +666,14 @@ func draw_reaper(e: Enemy):
 		draw_arc(e.pos,39,0,TAU*minf(e.stagger/1.35,1),36,MINT,2,true)
 	elif e.charge > RUSH:
 		var progress := 1-(e.charge-RUSH)/WINDUP
-		var side := e.rush_dir.orthogonal()*30
-		draw_line(e.pos,e.target,Color(AMBER,.14),60)
+		var width := e.radius+9
+		var side := e.rush_dir.orthogonal()*width
+		draw_line(e.pos,e.target,Color(AMBER,.14),2*width)
 		for sign_value in [-1,1]:
 			var delta: Vector2 = side*sign_value
 			draw_dashed_line(e.pos+delta,e.target+delta,Color(AMBER,.7),1.5,10)
 		draw_line(e.pos,e.pos.lerp(e.target,progress),AMBER,3,true)
-		draw_arc(e.target,29,0,TAU,32,AMBER,2,true)
+		draw_arc(e.target,width,0,TAU,32,AMBER,2,true)
 	elif e.charge > 0:
 		draw_line(e.pos,e.pos-e.rush_dir*90,Color(AMBER,.4),23,true)
 
@@ -600,7 +688,7 @@ func _draw():
 		draw_line(t.a,t.b,Color(MINT,t.life*1.6),1.5,true)
 	for ring in rings:
 		var strength: float = ring.life/.32
-		draw_arc(ring.p,PULSE_RADIUS*(1-.85*strength*strength),0,TAU,64,Color(MINT,strength),strength*5,true)
+		draw_arc(ring.p,ring.radius*(1-.85*strength*strength),0,TAU,64,Color(MINT,strength),strength*5,true)
 	for e in enemies:
 		if e.kind == Kind.REAPER:
 			draw_reaper(e)
@@ -611,8 +699,17 @@ func _draw():
 	for e in enemies:
 		var idx: int = [2,3,1,4][e.kind]
 		var size: float = [48,72,208,86][e.kind]
+		if e.elite:
+			idx = 8 if e.kind == Kind.EYE else 4
+			size = 119
+			glow(e.pos,78,Color(AMBER,.38))
 		actor(idx,e.pos+offset,size,e.face,e.flash>0)
-		if e.kind == Kind.REAPER:
+		if e.elite:
+			var origin := Vector2(e.pos.x-39,maxf(68,e.pos.y-62))
+			draw_rect(Rect2(origin,Vector2(78,5)),Color.BLACK)
+			draw_rect(Rect2(origin,Vector2(78*e.hp/e.max_hp,5)),AMBER)
+			draw_arc(e.pos,49,clock,clock+PI,40,AMBER,2,true)
+		elif e.kind == Kind.REAPER:
 			draw_rect(Rect2(e.pos+Vector2(-21,-46),Vector2(42,4)),Color.BLACK)
 			draw_rect(Rect2(e.pos+Vector2(-21,-46),Vector2(42*e.hp/72,4)),AMBER)
 		if e.kind == Kind.NURSE:
@@ -628,7 +725,7 @@ func _draw():
 	glow(pos,50,Color(.1,1,.74,.25))
 	if kick > 0:
 		glow(pos+aim*29,26,Color(MINT,kick*.85))
-	actor(0,pos+offset-aim*kick*4,70,aim,invuln>0 and fmod(clock,.16)<.055)
+	actor(player_sprite(),pos+offset-aim*kick*4,87 if evolution.form>=0 else 70,aim,invuln>0 and fmod(clock,.16)<.055)
 	draw_arc(pos,24,0,TAU,48,Color(.3,1,.85,.45),1,true)
 	draw_circle(pos,3,MINT)
 	for b in bullets:
@@ -646,9 +743,13 @@ func _draw():
 	else:
 		overlay()
 
+func player_sprite() -> int:
+	return 5+evolution.form if evolution.form >= 0 else 0
+
 func hud():
 	draw_rect(Rect2(0,0,1280,60),Color("090a0be8"))
-	label_at("ОСОБЬ  01",25,25,13)
+	var form := evolution.form
+	label_at(Evolution.NAMES[form].to_upper() if form >= 0 else "ОСОБЬ  01",22,25,13,Evolution.COLORS[form] if form >= 0 else BONE)
 	label_at("РОЙ   %02d" % (capacity-needles.size()),25,47,13,MINT)
 	for i in max_hp:
 		draw_rect(Rect2(117+i*186.0/max_hp,14,184.0/max_hp-2,12),RED if i<hp else Color("45242b"))
@@ -657,9 +758,18 @@ func hud():
 	if nurse:
 		label_at("К О Р М И Л И Ц А    /    %02d" % nurse.phase,640,26,16,BONE,true)
 		draw_rect(Rect2(432,37,416,6),Color("482228"))
-		draw_rect(Rect2(432,37,416*maxf(0,nurse.hp/BOSS_HP),6),RED)
+		draw_rect(Rect2(432,37,416*maxf(0,nurse.hp/nurse.max_hp),6),RED)
+	elif quick:
+		label_at("Б Л И Ц    /    0 1",640,35,16,BONE,true)
 	else:
-		label_at("К А Р А Н Т И Н    /    0 1",640,35,16,BONE,true)
+		var w := waves.index
+		label_at("ВОЛНА  %d / 5      %s      %02d с" % [w+1,Waves.NAMES[w].to_upper(),waves.remaining(elapsed)],640,29,16,BONE,true)
+		for i in 5:
+			var bar := Rect2(433+i*84,41,78,4)
+			draw_rect(bar,MINT if i < w else Color("36393a"))
+			if i == w:
+				bar.size.x *= waves.local_time(elapsed)/Waves.DURATION
+				draw_rect(bar,MINT)
 	label_at("МУТАЦИЯ   %02d" % level,960,25,13)
 	draw_rect(Rect2(960,37,122,5),Color("343433"))
 	draw_rect(Rect2(960,37,122*minf(1,float(xp)/goal),5),MINT)
@@ -671,13 +781,17 @@ func hud():
 	var hint := "ЛКМ   Стрельба       ПКМ   Вернуть рой       ESC   Пауза"
 	if not recalled and needles.size()>4:
 		hint = "ПКМ    /    ПОЗОВИ ИХ ОБРАТНО"
+	elif not quick and not nurse and waves.index>0 and waves.local_time(elapsed)<3:
+		hint = "ВОЛНА %d    /    %s    /    Восстановление" % [waves.index+1,Waves.NAMES[waves.index]]
+	elif not quick and not nurse and waves.elite_spawned and waves.local_time(elapsed)<13:
+		hint = "ОКО    /    Пройди между кольцами" if waves.index%2 else "СЕКАЧ    /    Сорви бросок до залпа"
 	elif elapsed > 14 and elapsed < 20:
 		hint = "ЖНЕЦ    /    Сорви бросок возвратом роя"
 	elif elapsed > 24 and elapsed < 31:
 		hint = "РЕЗОНАНС    /    Задень %d цели одним возвратом" % threshold
-	elif nurse and elapsed < BOSS_AT+6:
+	elif nurse and elapsed < boss_at+6:
 		hint = "Возврат со спины наносит ×2,5 урона"
-	elif not nurse and elapsed > BOSS_AT-5:
+	elif not nurse and elapsed > boss_at-5:
 		hint = "ВНИМАНИЕ    /    КОРМИЛИЦА"
 	label_at(hint,640,699,17,MINT if needles.size()==capacity else BONE,true)
 	label_at("F   АВТО   "+("ВКЛ" if auto_fire else "ВЫКЛ"),1012,698,13,MINT if auto_fire else DIM)
@@ -687,7 +801,7 @@ func button_rect() -> Rect2:
 	return Rect2(108,480,320,60) if mode==Mode.TITLE else Rect2(480,434,320,60)
 
 func card_rect(i: int) -> Rect2:
-	return Rect2(126+i*348,252,332,210)
+	return Rect2(126+i*348,206,332,320)
 
 func button(caption: String):
 	var rect := button_rect()
@@ -708,33 +822,59 @@ func title():
 	label_at("P R O J E C T  _",106,226,32,BONE)
 	label_at("HIVEMIND",99,325,100,BONE)
 	draw_line(Vector2(110,362),Vector2(555,362),Color("634942"),1)
-	label_at("Собери рой. Переживи первую минуту.",110,403,20)
-	label_at("Пробей сердце Кормилицы на возврате.",110,434,20,DIM)
+	label_at("Блиц    /    60 секунд до Кормилицы" if quick else "Карантин    /    5 волн по 36 секунд",110,403,20)
+	label_at("Собери две мутации одной ветки и смени форму.",110,434,20,DIM)
 	button("ENTER     /     ПРОБУЖДЕНИЕ")
-	label_at("ПЛЕЙТЕСТ   02    /    РЕЗОНАНС",110,94,13,DIM)
+	draw_rect(MODE_RECT,Color("101717"))
+	var hover := MODE_RECT.has_point(get_local_mouse_position())
+	draw_rect(MODE_RECT,MINT if hover else DIM,false,1)
+	label_at("TAB   /   РЕЖИМ",528,516,15,MINT if hover else BONE,true)
+	label_at("ПЛЕЙТЕСТ   03    /    МЕТАМОРФОЗ",110,94,13,DIM)
 	label_at("WASD    Движение        ПРОБЕЛ    Рывок",110,611,16,DIM)
 	label_at("ЛКМ    Стрельба             ПКМ    Вернуть рой",110,641,16,DIM)
 
 func overlay():
 	draw_rect(Rect2(0,0,1280,720),Color("040609d9"))
 	if mode == Mode.PICK:
-		label_at("Э В О Л Ю Ц И Я",640,180,40,BONE,true)
-		label_at("Выбери мутацию",640,218,18,DIM,true)
+		label_at("Э В О Л Ю Ц И Я",640,136,35,BONE,true)
+		label_at("Форму даёт ведущая ветка с двумя и более очками",640,174,17,DIM,true)
 		for i in 3:
 			var rect := card_rect(i)
-			var c := MINT if rect.has_point(get_local_mouse_position()) else BONE
+			var id: int = choices[i]
+			var branch: int = Evolution.BRANCH[id]
+			var c: Color = Evolution.COLORS[branch]
+			var hover := rect.has_point(get_local_mouse_position())
 			draw_rect(rect,Color("101517"))
-			draw_rect(rect,c,false,1)
+			draw_rect(rect,Color(c,.12 if hover else .025))
+			draw_rect(rect,c if hover else Color(c,.5),false,2 if hover else 1)
 			var x := rect.get_center().x
-			label_at("[  %d  ]" % (i+1),x,313,18,MINT,true)
-			label_at(MUTATIONS[choices[i]][0],x,364,23,c,true)
-			label_at(MUTATIONS[choices[i]][1],x,410,16,DIM,true)
+			label_at("0%d" % (i+1),x-138,242,15,c)
+			actor(5+branch,Vector2(x,286),122,Vector2.DOWN)
+			label_at(Evolution.NAMES[branch].to_upper()+"   /   %d  >  %d" % [evolution.ranks[branch],evolution.ranks[branch]+1],x,375,15,c,true)
+			label_at(MUTATIONS[id][0],x,427,23,BONE,true)
+			label_at(MUTATIONS[id][1],x,467,16,DIM,true)
+			label_at("Форма    ·    "+Evolution.BONUS[branch],x,503,14,c,true)
+		label_at("При равенстве лидирует последняя выбранная ветка",640,582,16,DIM,true)
+		label_at("1     /     2     /     3",640,620,16,MINT,true)
 	else:
+		var form := evolution.form
+		var tint: Color = Evolution.COLORS[form] if form >= 0 else BONE
+		actor(player_sprite(),Vector2(181,325),212,Vector2.DOWN)
+		label_at(Evolution.NAMES[form] if form>=0 else "Особь 01",181,478,24,tint,true)
+		if form>=0:
+			label_at(Evolution.BONUS[form],181,510,15,tint,true)
+		label_at("М У Т А Ц И И",1100,175,16,BONE,true)
+		var y := 211
+		for id in evolution.inventory:
+			label_at("%s   ×%d" % [MUTATIONS[id][0],evolution.inventory[id]],1100,y,16,Evolution.COLORS[Evolution.BRANCH[id]],true)
+			y += 32
 		var caption := "ПАУЗА"
 		if mode == Mode.WON:
 			caption = "КОРМИЛИЦА ПАЛА"
 		if mode == Mode.DEAD:
 			caption = "СВЯЗЬ ПОТЕРЯНА"
+		label_at("БЛИЦ" if quick else "ВОЛНА  %d / 5     ·     ЭЛИТА  %d" % [waves.index+1,elites_killed],640,232,16,MINT,true)
+		label_at("T    В меню" if mode == Mode.PAUSE else "ESC    В меню",640,578,15,DIM,true)
 		label_at(caption,640,303,46,BONE,true)
 		label_at("Уничтожено   %d      /      Уровень   %d      /      Время   %d с" % [kills,level,int(elapsed)],640,371,20,DIM,true)
 		label_at("Целей за возврат   %d       /       Резонанс   %d       /       Срывов   %d" % [best_chain,pulses,interrupts],640,407,17,MINT,true)
