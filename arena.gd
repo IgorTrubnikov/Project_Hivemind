@@ -15,10 +15,12 @@ const MUTATIONS := [
 	["Расщепление","За залп +1 игла веером"],
 	["Проводимость","Возврат стирает пули"],
 	["Мягкий панцирь","Рывок готов на 30% быстрее"],
-	["Костяное жало","Урон попадания +70%"]
+	["Костяное жало","Урон попадания +70%"],
+	["Парный нерв","Резонанс от двух целей"],
+	["Разряд","Резонанс бьёт врагов на 32"]
 ]
 enum Mode { TITLE, LIVE, PICK, PAUSE, DEAD, WON }
-enum Kind { CRAWLER, EYE, NURSE }
+enum Kind { CRAWLER, EYE, NURSE, REAPER }
 enum State { FLY, PIN, RETURN }
 
 class Enemy:
@@ -34,7 +36,15 @@ class Enemy:
 	var target: Vector2
 	var charge := 0.0
 
+	var stagger := 0.0
+	var rush_dir := Vector2.ZERO
+	var knock := Vector2.ZERO
+
+class Recall:
+	var targets := {}
+
 class Needle:
+	var wave: Recall
 	var pos: Vector2
 	var dir: Vector2
 	var state := State.FLY
@@ -69,6 +79,23 @@ var xp := 0
 var goal := 6
 var spawn_cd := 0.0
 var next_beat := 0.0
+const AMBER := Color("ffad43")
+const REAPER_TEXTURE := preload("res://assets/reaper.png")
+const WINDUP := .84
+const RUSH := .4
+const PULSE_RADIUS := 155.0
+var next_reaper := 15.0
+var best_chain := 0
+var interrupts := 0
+var pulses := 0
+var threshold := 3
+var discharge := false
+var kick := 0.0
+var hit_stop := 0.0
+var marks: Array[Dictionary] = []
+var trails: Array[Dictionary] = []
+var rings: Array[Dictionary] = []
+var shake_enabled := true
 var shake := 0.0
 var needles: Array[Needle] = []
 var enemies: Array[Enemy] = []
@@ -90,6 +117,17 @@ func start():
 	needles.clear()
 	bullets.clear()
 	particles.clear()
+	marks.clear()
+	trails.clear()
+	rings.clear()
+	next_reaper = 15
+	best_chain = 0
+	interrupts = 0
+	pulses = 0
+	threshold = 3
+	discharge = false
+	kick = 0
+	hit_stop = 0
 	nurse = null
 	dash_left = 0
 	dash_cd = 0
@@ -131,6 +169,8 @@ func _unhandled_input(event):
 		click = event.button_index == MOUSE_BUTTON_LEFT
 		if event.button_index == MOUSE_BUTTON_RIGHT and mode == Mode.LIVE:
 			recall()
+	if key == KEY_V:
+		shake_enabled = not shake_enabled
 	if key == KEY_M:
 		audio.muted = not audio.muted
 	if key == KEY_F:
@@ -170,7 +210,10 @@ func _process(dt):
 	clock += dt
 	if mode == Mode.LIVE:
 		var remaining := minf(dt,.1)
-		while remaining > 0 and mode == Mode.LIVE:
+		if hit_stop > 0:
+			remaining = maxf(0,remaining-hit_stop)
+			hit_stop = maxf(0,hit_stop-dt)
+		while remaining > 0 and mode == Mode.LIVE and hit_stop <= 0:
 			var step := minf(remaining,1.0/90)
 			tick(step, movement(), get_local_mouse_position(), auto_fire or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
 			remaining -= step
@@ -178,6 +221,12 @@ func _process(dt):
 
 func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 	elapsed += dt
+	kick = maxf(0,kick-dt*13)
+	for effects in [marks,trails,rings]:
+		for i in range(effects.size()-1,-1,-1):
+			effects[i].life -= dt
+			if effects[i].life <= 0:
+				effects.remove_at(i)
 	dash_cd = maxf(0,dash_cd-dt)
 	dash_left -= dt
 	invuln -= dt
@@ -195,6 +244,9 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		next_beat = elapsed + (.68 if nurse else 1.2)
 		audio.play("heart",-14)
 	spawn_cd -= dt
+	if elapsed >= next_reaper and elapsed < BOSS_AT-4 and enemies.size() < 55:
+		spawn(Kind.REAPER)
+		next_reaper += 10
 	if elapsed >= BOSS_AT and not nurse:
 		spawn(Kind.NURSE)
 		bullets.clear()
@@ -228,6 +280,10 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		choices = range(MUTATIONS.size())
 		if erase:
 			choices.erase(5)
+		if threshold == 2:
+			choices.erase(8)
+		if discharge:
+			choices.erase(9)
 		choices.shuffle()
 		mode = Mode.PICK
 		audio.play("grow")
@@ -244,11 +300,14 @@ func pick(id: int):
 		5: erase = true
 		6: dash_delay *= .7
 		7: damage *= 1.7
+		8: threshold = 2
+		9: discharge = true
 	mode = Mode.LIVE
 	invuln = maxf(invuln,.6)
 
 func shoot():
 	firing_cd = interval
+	kick = 1.0
 	var count := mini(capacity-needles.size(),spread)
 	for i in count:
 		var n := Needle.new()
@@ -259,8 +318,11 @@ func shoot():
 
 func recall():
 	var count := 0
-	for n in needles.duplicate():
+	var wave := Recall.new()
+	for n in needles:
 		if n.state != State.RETURN:
+			n.wave = wave
+			trails.append({"a":n.pos,"b":pos,"life":.21})
 			n.state = State.RETURN
 			n.host = null
 			count += 1
@@ -280,6 +342,7 @@ func move_needles(dt: float):
 						n.state = State.PIN
 						n.host = e
 						n.offset = n.pos-e.pos
+						e.knock = n.dir*95 if e.kind in [Kind.CRAWLER,Kind.EYE] else Vector2.ZERO
 						hit(e,damage)
 						break
 				if not FIELD.grow(12).has_point(n.pos):
@@ -293,16 +356,56 @@ func move_needles(dt: float):
 				n.dir = n.pos.direction_to(pos)
 				n.pos = n.pos.move_toward(pos,1350*dt)
 				for e in enemies.duplicate():
-					if not n.hits.has(e) and n.pos.distance_to(e.pos)<e.radius+9:
+					if e.hp > 0 and not n.hits.has(e) and n.pos.distance_to(e.pos)<e.radius+9:
 						n.hits[e] = true
 						var rear: bool = e.kind == Kind.NURSE and (n.pos-e.pos).dot(e.face) < -15
-						hit(e,recall_power * (2.5 if rear else 1.0))
+						return_hit(n,e,rear)
 				if erase:
 					for b in bullets.duplicate():
 						if n.pos.distance_to(b.p)<22:
 							bullets.erase(b)
 				if n.pos == pos:
 					needles.erase(n)
+
+func mark(point: Vector2, caption: String, tint: Color):
+	marks.append({"p":point,"caption":caption,"tint":tint,"life":.75})
+
+func return_hit(n: Needle, e: Enemy, rear: bool):
+	if e.kind == Kind.REAPER and e.charge > 0:
+		e.charge = 0
+		e.stagger = 1.35
+		e.cooldown = 2.6
+		interrupts += 1
+		mark(e.pos,"СРЫВ",AMBER)
+		audio.play("break",-7)
+		hit_stop = .05
+	if not n.wave.targets.has(e):
+		n.wave.targets[e] = true
+		var count := n.wave.targets.size()
+		best_chain = maxi(best_chain,count)
+		if rear:
+			mark(e.pos,"×2,5",MINT)
+			hit_stop = .04
+		if count == threshold:
+			pulses += 1
+			rings.append({"p":pos,"life":.32})
+			mark(pos,"РЕЗОНАНС",MINT)
+			for b in bullets.duplicate():
+				if pos.distance_to(b.p) <= PULSE_RADIUS:
+					bullets.erase(b)
+			if discharge:
+				for other in enemies.duplicate():
+					if other.pos.distance_to(pos) <= PULSE_RADIUS+other.radius:
+						hit(other,32)
+			shake = 5
+			hit_stop = .055
+			audio.play("pulse",-5)
+		if count > threshold:
+			mark(e.pos,"×%d" % count,MINT)
+	if e.kind in [Kind.CRAWLER,Kind.EYE]:
+		e.knock = n.dir*160
+	if e.hp > 0:
+		hit(e,recall_power * (2.5 if rear else 1.0))
 
 func hit(e: Enemy, amount: float):
 	e.hp -= amount
@@ -311,7 +414,7 @@ func hit(e: Enemy, amount: float):
 	if e.hp <= 0:
 		enemies.erase(e)
 		kills += 1
-		xp += 2 if e.kind == Kind.EYE else 1
+		xp += [1,2,1,3][e.kind]
 		burst(e.pos,RED,16)
 		audio.play("impact",-12)
 
@@ -334,8 +437,8 @@ const BOSS_HP := 3400.0
 func spawn(kind: int):
 	var e := Enemy.new()
 	e.kind = kind
-	e.radius = [17,21,61][kind]
-	e.hp = [23,36,BOSS_HP][kind]
+	e.radius = [17,21,61,26][kind]
+	e.hp = [23,36,BOSS_HP,72][kind]
 	var side := Vector2.RIGHT.rotated(randf()*TAU)
 	e.pos = CENTER+side*minf(570/maxf(.001,absf(side.x)),282/maxf(.001,absf(side.y)))
 	if e.pos.distance_to(pos)<280:
@@ -353,6 +456,8 @@ func move_enemies(dt: float):
 		e.cooldown -= dt
 		var dist := e.pos.distance_to(pos)
 		e.face = e.pos.direction_to(pos)
+		e.pos += e.knock*dt
+		e.knock = e.knock.move_toward(Vector2.ZERO,dt*1050)
 		match e.kind:
 			Kind.CRAWLER:
 				e.pos += e.face*(67+minf(elapsed,60)*.7)*dt
@@ -362,9 +467,11 @@ func move_enemies(dt: float):
 					e.cooldown = 2.6
 					for j in range(-1,2):
 						pellet(e,e.face.rotated(j*.21),168)
+			Kind.REAPER:
+				reaper_ai(e,dist,dt)
 			Kind.NURSE:
 				boss_ai(e,dist,dt)
-		if e.kind != Kind.NURSE:
+		if e.kind != Kind.NURSE and e.charge <= 0 and e.stagger <= 0:
 			for other in enemies:
 				if other != e:
 					var overlap := other.radius+e.radius-e.pos.distance_to(other.pos)
@@ -374,6 +481,26 @@ func move_enemies(dt: float):
 		e.pos = e.pos.clamp(FIELD.position+Vector2.ONE*margin,FIELD.end-Vector2.ONE*margin)
 		if e.pos.distance_to(pos)<e.radius+9:
 			hurt()
+
+func reaper_ai(e: Enemy, dist: float, dt: float):
+	if e.stagger > 0:
+		e.stagger -= dt
+	elif e.charge > 0:
+		e.charge = maxf(0,e.charge-dt)
+		e.face = e.rush_dir
+		if e.charge < RUSH:
+			e.pos = e.pos.move_toward(e.target,1350*dt)
+			if e.pos == e.target or e.charge <= 0:
+				e.charge = 0
+				e.stagger = .55
+				e.cooldown = 1.75
+	elif dist <= 420 and e.cooldown <= 0 and dist > 1:
+		e.rush_dir = e.face
+		e.target = (pos+e.face*100).clamp(FIELD.position,FIELD.end)
+		e.charge = WINDUP+RUSH
+		audio.play("warn",-9)
+	else:
+		e.pos += e.face*118*dt
 
 func boss_ai(e: Enemy, dist: float, dt: float):
 	if e.phase == 1 and e.hp < BOSS_HP/2:
@@ -430,13 +557,14 @@ func glow(point: Vector2, size: float, tint: Color):
 	draw_texture_rect(halo,Rect2(point-Vector2.ONE*size,Vector2.ONE*size*2),false,tint)
 
 func actor(id: int, point: Vector2, size: float, facing: Vector2, flash := false):
-	var rect: Rect2 = REGIONS[id]
+	var is_reaper := id == 4
+	var rect: Rect2 = Rect2(Vector2.ZERO,REAPER_TEXTURE.get_size()) if is_reaper else REGIONS[id]
 	var scale_factor := size/rect.size.y
 	glow(point+Vector2(2,8),size*.63,Color(0,0,0,.95))
 	draw_set_transform(point,facing.angle()-PI/2)
 	var extent := rect.size*scale_factor
 	var tint := Color(2.6,2.6,2.6) if flash else Color.WHITE
-	draw_texture_rect_region(ATLAS,Rect2(-extent*.5,extent),rect,tint)
+	draw_texture_rect_region(REAPER_TEXTURE if is_reaper else ATLAS,Rect2(-extent*.5,extent),rect,tint)
 	draw_set_transform(Vector2.ZERO)
 
 func label_at(s: String, x: float, y: float, size: int, color := BONE, center := false):
@@ -446,21 +574,47 @@ func label_at(s: String, x: float, y: float, size: int, color := BONE, center :=
 	draw_string(font,point+Vector2(1,2),s,HORIZONTAL_ALIGNMENT_LEFT,-1,size,Color.BLACK)
 	draw_string(font,point,s,HORIZONTAL_ALIGNMENT_LEFT,-1,size,color)
 
+func draw_reaper(e: Enemy):
+	if e.stagger > 0:
+		draw_arc(e.pos,39,0,TAU*minf(e.stagger/1.35,1),36,MINT,2,true)
+	elif e.charge > RUSH:
+		var progress := 1-(e.charge-RUSH)/WINDUP
+		var side := e.rush_dir.orthogonal()*30
+		draw_line(e.pos,e.target,Color(AMBER,.14),60)
+		for sign_value in [-1,1]:
+			var delta: Vector2 = side*sign_value
+			draw_dashed_line(e.pos+delta,e.target+delta,Color(AMBER,.7),1.5,10)
+		draw_line(e.pos,e.pos.lerp(e.target,progress),AMBER,3,true)
+		draw_arc(e.target,29,0,TAU,32,AMBER,2,true)
+	elif e.charge > 0:
+		draw_line(e.pos,e.pos-e.rush_dir*90,Color(AMBER,.4),23,true)
+
 func _draw():
 	draw_texture_rect(FLOOR,Rect2(0,0,1280,720),false,Color(.73,.79,.81))
 	if mode == Mode.TITLE:
 		title()
 		return
-	var offset := Vector2(sin(clock*133),cos(clock*181))*shake
+	var offset := Vector2(sin(clock*133),cos(clock*181))*shake if shake_enabled else Vector2.ZERO
 	draw_set_transform(offset)
+	for t in trails:
+		draw_line(t.a,t.b,Color(MINT,t.life*1.6),1.5,true)
+	for ring in rings:
+		var strength: float = ring.life/.32
+		draw_arc(ring.p,PULSE_RADIUS*(1-.85*strength*strength),0,TAU,64,Color(MINT,strength),strength*5,true)
+	for e in enemies:
+		if e.kind == Kind.REAPER:
+			draw_reaper(e)
 	if nurse and nurse.charge > .36:
 		draw_line(nurse.pos,nurse.target,Color(1,.1,.18,.27),104)
 		draw_dashed_line(nurse.pos,nurse.target,RED,2,10)
 		draw_arc(nurse.target,55,0,TAU,48,RED,2,true)
 	for e in enemies:
-		var idx: int = [2,3,1][e.kind]
-		var size: float = [48,72,208][e.kind]
+		var idx: int = [2,3,1,4][e.kind]
+		var size: float = [48,72,208,86][e.kind]
 		actor(idx,e.pos+offset,size,e.face,e.flash>0)
+		if e.kind == Kind.REAPER:
+			draw_rect(Rect2(e.pos+Vector2(-21,-46),Vector2(42,4)),Color.BLACK)
+			draw_rect(Rect2(e.pos+Vector2(-21,-46),Vector2(42*e.hp/72,4)),AMBER)
 		if e.kind == Kind.NURSE:
 			glow(e.pos,54,Color(1,.04,.12,.38+sin(clock*6)*.15))
 	for n in needles:
@@ -472,7 +626,9 @@ func _draw():
 	for p in particles:
 		draw_line(p.p,p.p-p.v*.035,Color(p.color,p.life*2.6),2,true)
 	glow(pos,50,Color(.1,1,.74,.25))
-	actor(0,pos+offset,70,aim,invuln>0 and fmod(clock,.16)<.055)
+	if kick > 0:
+		glow(pos+aim*29,26,Color(MINT,kick*.85))
+	actor(0,pos+offset-aim*kick*4,70,aim,invuln>0 and fmod(clock,.16)<.055)
 	draw_arc(pos,24,0,TAU,48,Color(.3,1,.85,.45),1,true)
 	draw_circle(pos,3,MINT)
 	for b in bullets:
@@ -480,6 +636,8 @@ func _draw():
 		draw_circle(b.p,5.5,RED)
 		draw_circle(b.p,2.8,Color("ffe4d9"))
 	draw_set_transform(Vector2.ZERO)
+	for m in marks:
+		label_at(m.caption,clampf(m.p.x,80,1200),maxf(84,m.p.y-42-(.75-m.life)*42),17,Color(m.tint,minf(1,m.life*3)),true)
 	hud()
 	if mode == Mode.LIVE:
 		var mouse := get_local_mouse_position()
@@ -509,9 +667,14 @@ func hud():
 	draw_rect(Rect2(0,664,1280,56),Color("080a0be8"))
 	label_at("ПРОБЕЛ   /   РЫВОК",26,688,14,MINT if dash_cd<=0 else DIM)
 	draw_rect(Rect2(26,699,150*(1-dash_cd/dash_delay),3),MINT)
+	label_at("РЕЗОНАНС   ×%d" % threshold,204,699,13,MINT if discharge else DIM)
 	var hint := "ЛКМ   Стрельба       ПКМ   Вернуть рой       ESC   Пауза"
 	if not recalled and needles.size()>4:
 		hint = "ПКМ    /    ПОЗОВИ ИХ ОБРАТНО"
+	elif elapsed > 14 and elapsed < 20:
+		hint = "ЖНЕЦ    /    Сорви бросок возвратом роя"
+	elif elapsed > 24 and elapsed < 31:
+		hint = "РЕЗОНАНС    /    Задень %d цели одним возвратом" % threshold
 	elif nurse and elapsed < BOSS_AT+6:
 		hint = "Возврат со спины наносит ×2,5 урона"
 	elif not nurse and elapsed > BOSS_AT-5:
@@ -548,6 +711,7 @@ func title():
 	label_at("Собери рой. Переживи первую минуту.",110,403,20)
 	label_at("Пробей сердце Кормилицы на возврате.",110,434,20,DIM)
 	button("ENTER     /     ПРОБУЖДЕНИЕ")
+	label_at("ПЛЕЙТЕСТ   02    /    РЕЗОНАНС",110,94,13,DIM)
 	label_at("WASD    Движение        ПРОБЕЛ    Рывок",110,611,16,DIM)
 	label_at("ЛКМ    Стрельба             ПКМ    Вернуть рой",110,641,16,DIM)
 
@@ -573,4 +737,6 @@ func overlay():
 			caption = "СВЯЗЬ ПОТЕРЯНА"
 		label_at(caption,640,303,46,BONE,true)
 		label_at("Уничтожено   %d      /      Уровень   %d      /      Время   %d с" % [kills,level,int(elapsed)],640,371,20,DIM,true)
+		label_at("Целей за возврат   %d       /       Резонанс   %d       /       Срывов   %d" % [best_chain,pulses,interrupts],640,407,17,MINT,true)
+		label_at("V    Тряска камеры   "+("вкл" if shake_enabled else "выкл"),640,545,15,DIM,true)
 		button("ENTER    /    ПРОДОЛЖИТЬ" if mode == Mode.PAUSE else "ENTER    /    ЕЩЁ РАЗ")

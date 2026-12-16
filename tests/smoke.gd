@@ -27,10 +27,15 @@ func run():
 	for x in [750,850,990]:
 		a.spawn(Arena.Kind.CRAWLER)
 		a.enemies.back().pos = Vector2(x,360)
+	for x in [700,1000]:
+		a.bullets.append({"p":Vector2(x,360),"v":Vector2.ZERO})
 	a.recall()
 	for i in 90:
 		a.move_needles(.01)
 	check(a.needles.is_empty() and a.enemies.all(func(e): return e.hp == 2),"one hit per enemy on return")
+	check(a.best_chain == 3 and a.pulses == 1,"three targets pulse once")
+	check(a.bullets.size() == 1 and a.bullets[0].p.x == 1000,"pulse clears nearby bullets only")
+	a.bullets.clear()
 	a.shoot()
 	for i in 15:
 		a.move_needles(.01)
@@ -77,7 +82,7 @@ func run():
 	for i in 12000:
 		if a.mode == Arena.Mode.PICK:
 			saw_pick = true
-			a.pick(a.choices[0])
+			a.pick(3 if a.hp <= 5 and 3 in a.choices else a.choices[0])
 		if a.mode != Arena.Mode.LIVE:
 			break
 		var target := a.pos + Vector2.RIGHT
@@ -86,6 +91,10 @@ func run():
 			if e.pos.distance_to(a.pos)<nearest:
 				nearest = e.pos.distance_to(a.pos)
 				target = e.pos
+		if a.nurse and a.nurse.charge > .36 and a.nurse.charge < .45:
+			a.dash(a.nurse.face.orthogonal())
+		if a.nurse and nearest > 125:
+			target = a.nurse.pos
 		if i%80 == 0:
 			a.recall()
 		var path := Arena.CENTER+Vector2(410*cos(i*.006),200*sin(i*.006))
@@ -93,6 +102,50 @@ func run():
 	print("Simulation t=",a.elapsed," kills=",a.kills," hp=",a.hp," mode=",a.mode)
 	check(saw_pick and a.level>=2,"upgrade during simulation")
 	check(a.mode == Arena.Mode.WON, "full simulation victory")
+	test_reaper()
+	test_mutations()
 	root.remove_child(a)
 	a.free()
 	quit(1 if failed else 0)
+
+func test_reaper():
+	a.start()
+	a.enemies.clear()
+	a.spawn(Arena.Kind.REAPER)
+	var e := a.enemies[0]
+	e.pos = a.pos+Vector2(280,0)
+	e.cooldown = 0
+	a.move_enemies(.01)
+	check(e.charge > Arena.RUSH and e.pos.x == 920,"reaper telegraphs")
+	a.pos.y += 130
+	for i in 110:
+		a.move_enemies(.01)
+	check(e.pos.x < 640 and e.pos.y == 360,"reaper commits to original line")
+	e.stagger = 0
+	e.cooldown = 0
+	a.move_enemies(.01)
+	for i in 3:
+		a.shoot()
+		a.needles.back().pos = e.pos
+	a.recall()
+	a.move_needles(.01)
+	check(e.stagger > 1 and e.charge == 0 and a.interrupts == 1,"interrupt counted once")
+	check(a.pulses == 0 and a.best_chain == 1,"three needles on one enemy do not trigger pulse")
+	a.start()
+	check(a.best_chain == 0 and a.interrupts == 0 and a.marks.is_empty(),"reset combat effects")
+
+func test_mutations():
+	a.enemies.clear()
+	a.pick(8)
+	a.pick(9)
+	for x in [710,770,830]:
+		a.spawn(Arena.Kind.CRAWLER)
+		a.enemies.back().pos = Vector2(x,360)
+	a.shoot()
+	a.needles[0].pos = Vector2(900,360)
+	a.recall()
+	for i in 30:
+		a.move_needles(.01)
+	check(a.pulses == 1 and a.kills == 2 and a.enemies.size() == 1,"paired nerve and discharge combo")
+	a.start()
+	check(a.threshold == 3 and not a.discharge,"mutation reset")

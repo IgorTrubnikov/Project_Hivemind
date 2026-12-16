@@ -4,7 +4,7 @@ var bank := {}
 var muted := false
 
 func _ready():
-	for key in ["shoot", "recall", "dash", "impact", "hurt", "heart", "grow", "roar"]:
+	for key in ["shoot", "recall", "dash", "impact", "hurt", "heart", "grow", "roar", "warn", "break", "pulse"]:
 		var params: Array = {
 			"shoot":[900, 160, 0.09, .25],
 			"recall":[150, 890, .32, .08],
@@ -13,6 +13,9 @@ func _ready():
 			"hurt":[255, 42, .37, .45],
 			"heart":[86, 40, .28, .04],
 			"grow":[390, 1170, .52, .01],
+			"warn":[230, 760, .72, .02],
+			"break":[1340, 60, .26, .58],
+			"pulse":[290, 38, .55, .13],
 			"roar":[99, 28, 1.6, .35]
 		}[key]
 		bank[key] = synth(params)
