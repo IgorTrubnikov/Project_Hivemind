@@ -87,6 +87,12 @@ func run():
 	test_reaper()
 	test_mutations()
 	test_new_systems()
+	test_refuge()
+	a.quick = false
+	for path in ["human","hive"]:
+		seed(77)
+		simulate(49000,path)
+		check(a.rig.bond==(0 if path=="human" else 100),"path "+path)
 	root.remove_child(a)
 	a.free()
 	quit(1 if failed else 0)
@@ -133,21 +139,31 @@ func test_mutations():
 	a.start()
 	check(a.threshold == 3 and not a.discharge,"mutation reset")
 
-func simulate(steps: int):
+func simulate(steps: int,route := "mixed"):
 	a.start()
 	var saw_pick := false
 	var saw_cocoon := false
 	for i in steps:
 		if a.mode == Arena.Mode.COCOON:
 			saw_cocoon = true
-			a.enter_temple(2)
+			a.enter_temple(3 if route=="human" else 2)
 		if a.energy>=100:
 			a.awaken()
+		if route=="human" and a.dash_cd<=0 and a.invuln<=0:
+			for b in a.bullets:
+				if b.p.distance_to(a.pos)<37 and b.v.dot(a.pos-b.p)>0:
+					a.dash(b.v.orthogonal().normalized())
+					break
 		if a.nova>0 and a.nova<.18 and a.dash_cd<=0:
 			a.dash(a.pos.direction_to(Arena.CENTER))
 		if a.mode == Arena.Mode.PICK:
 			saw_pick = true
-			a.pick(3 if a.hp <= 5 and 3 in a.choices else a.choices[0])
+			if route=="hive":
+				a.pick(a.choices.filter(func(id): return id<10).front())
+			elif route=="human":
+				a.pick(15 if 15 in a.choices else a.choices[0])
+			else:
+				a.pick(3 if a.hp <= 5 and 3 in a.choices else a.choices[0])
 		if a.mode != Arena.Mode.LIVE:
 			break
 		var target := a.pos + Vector2.RIGHT
@@ -164,7 +180,7 @@ func simulate(steps: int):
 			a.recall()
 		var path := Arena.CENTER+Vector2(410*cos(i*.006),200*sin(i*.006))
 		a.tick(.01,a.pos.direction_to(path),target,true)
-	print("Simulation t=",a.elapsed, " form=",a.evolution.form," elites=",a.elites_killed," kills=",a.kills," hp=",a.hp," mode=",a.mode)
+	print("Simulation ",route," bond=",a.rig.bond," t=",a.elapsed, " form=",a.evolution.form," elites=",a.elites_killed," kills=",a.kills," hp=",a.hp," mode=",a.mode)
 	check(saw_pick and a.level>=2,"upgrade during simulation")
 	check(a.mode == Arena.Mode.WON, "full simulation victory")
 	if not a.quick:
@@ -184,7 +200,7 @@ func test_evolution():
 	for i in 18:
 		a.spawn(Arena.Kind.CRAWLER)
 		a.hit(a.enemies.back(),100)
-	check(a.hp == 3,"Symbiote heals on 18th kill")
+	check(a.hp == 4,"Hive and Symbiote heal on kills 14 and 18")
 	a.pick(2)
 	a.pick(5)
 	check(a.player_sprite() == 5 and a.evolution.pulse_radius() == 235,"Synapse increases pulse radius")
@@ -344,3 +360,108 @@ func test_new_systems():
 	for i in 105:
 		a.move_enemies(.01)
 	check(a.bullets.size()==7,"uninterrupted cantor fires seven shots")
+
+func test_refuge():
+	a.campaign = Arena.Campaign.new()
+	a.campaign.enabled = false
+	a.start()
+	a.level = 2
+	a.choices = a.rig.hand(a)
+	check(a.choices.slice(0,2)==[10,11] and a.choices[2]<10,"laser bomb hive opener")
+	a.level = 3
+	for id in [5,8,9]:
+		a.pick(id)
+	var valid := true
+	for i in 50:
+		var fresh := a.rig.hand(a,a.choices)
+		valid = valid and fresh.min()<10 and fresh.max()>=10 and fresh.all(func(id): return not id in a.choices and not id in [5,8,9])
+		a.choices = fresh
+	check(valid,"every reroll keeps both paths and removes single-use mutations")
+	a.start()
+	a.enemies.clear()
+	a.pick(10)
+	a.pick(11)
+	for point in [Vector2(750,360),Vector2(910,360),Vector2(640,495),Vector2(660,503)]:
+		a.spawn(Arena.Kind.CRAWLER)
+		a.enemies.back().pos = point
+	a.rig.update(a,.01)
+	check(a.kills==2 and a.rig.beams.size()==1 and a.rig.bombs.size()==1,"laser pierces two targets, bomb is armed")
+	a.rig.update(a,.63)
+	check(a.kills==4 and a.rig.blast>0,"delayed blast hits cluster")
+	for i in 5:
+		a.shoot()
+	a.recall()
+	check(a.rig.laser_cd<.5 and a.rig.bomb_cd<2.1,"five needles accelerate modules")
+	a.enter_temple(3)
+	check(a.rig.rank.slice(0,2)==[2,2] and a.rig.bond==0,"rejecting the graft keeps humanity")
+	a.rig.amber = 12
+	a.finish(true)
+	a.settle(true)
+	check(a.campaign.balance==18 and a.campaign.human_wins==1,"human clear bonus paid once")
+	a.start()
+	check(a.rig.rank.max()==0 and a.rig.amber==0 and a.rig.bond==0,"new run clears modules and amber")
+	for i in 5:
+		a.pick(7)
+	a.hp = 0
+	a.rig.rescue(a)
+	check(a.hp==4 and a.rig.revived,"full assimilation rescues once")
+	a.hp = 0
+	a.rig.rescue(a)
+	check(a.hp==0,"no second rescue")
+	a.start()
+	a.enemies.clear()
+	for i in 6:
+		a.spawn(Arena.Kind.CRAWLER)
+		a.enemies.back().pos = a.pos
+		a.hit(a.enemies.back(),100)
+	a.rig.update(a,.01)
+	a.finish(false)
+	check(a.campaign.balance==19,"drop collected and retained on death")
+	var temp := FileAccess.create_temp(FileAccess.READ_WRITE,"hive","cfg",false)
+	var record := Arena.Campaign.new()
+	var old := ConfigFile.new()
+	old.set_value("record","wins",7)
+	old.save(temp.get_path())
+	record.load_progress(temp.get_path())
+	check(record.wins==7 and record.balance==0 and not record.buy(0),"old saves load and insufficient funds rejected")
+	record.record(0,0,false,60)
+	check(record.buy(0) and not record.buy(0) and record.balance==48,"purchase charged only once")
+	var reload := Arena.Campaign.new()
+	reload.load_progress(temp.get_path())
+	check(reload.owns(0) and reload.balance==48 and reload.wins==7,"purchases persist with legacy records")
+	a.campaign.purchases = 63
+	a.start()
+	check(a.campaign.rerolls==3,"supply adds a replacement")
+	a.pick(11)
+	a.dash(Vector2.DOWN)
+	check(a.rig.bombs.size()==1,"sapper deploys mines")
+	a.bullets.append({"p":a.pos+Vector2.RIGHT*100,"v":Vector2.ZERO})
+	a.rig.fire_beam(a,a.pos+Vector2.RIGHT)
+	check(a.bullets.is_empty(),"prism clears projectiles")
+	a.pick(4)
+	check(a.energy==25,"reliquary charges the skill")
+	a.campaign.purchases = 0
+	var usable := Rect2(0,150,1280,435)
+	for i in Arena.Campaign.SHOP.size():
+		check(usable.encloses(a.hub.slot(i)) and not a.hub.slot(i).intersects(a.hub.slot((i+1)%6)),"shop position "+str(i))
+	a.mode = Arena.Mode.HUB
+	a.hub.input(a,KEY_1,false)
+	a.hub.input(a,KEY_1,false)
+	check(a.mode==Arena.Mode.SHOP and not a.campaign.owns(0),"shop waits for confirmation")
+	a.hub.input(a,KEY_ENTER,false)
+	check(a.campaign.owns(0),"confirm purchase")
+	a.hub.input(a,KEY_ESCAPE,false)
+	a.hub.input(a,KEY_ENTER,false)
+	check(a.mode==Arena.Mode.ARMORY,"return to hub and launch next run")
+	a.start()
+	a.rig.loot.append({"p":a.pos+Vector2.RIGHT*175,"amount":2,"pull":false})
+	a.rig.collect(a,.3)
+	check(a.rig.amber==2,"collector doubles range")
+	var before := a.campaign.balance
+	a.mode = Arena.Mode.PAUSE
+	var leave := InputEventKey.new()
+	leave.pressed = true
+	leave.physical_keycode = KEY_T
+	a._unhandled_input(leave)
+	check(a.mode==Arena.Mode.HUB and a.campaign.balance==before+2,"exit safely with collected amber")
+	a.campaign.purchases = 0

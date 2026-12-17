@@ -2,13 +2,13 @@ extends Node3D
 const Parts := preload("res://world/parts.gd")
 const Cast := preload("res://world/cast.gd")
 const IRON := Color("393438")
-const RIM := Color("76573d")
+const RIM := Color("524133")
 const BLACK := Color("14141c")
-const RED := Color("ff4633")
-const VIOLET := Color("c480ff")
+const RED := Color("f53616")
+const VIOLET := Color("924fd6")
 const DEPTH := .0136
 const ALTAR := preload("res://assets/vault.png")
-const QUARANTINE := preload("res://assets/block.png")
+const QUARANTINE := preload("res://assets/infirmary.png")
 var camera := Camera3D.new()
 var setting := Parts.new()
 var cast := Cast.new()
@@ -54,15 +54,15 @@ func _ready():
 	key.shadow_normal_bias = 1.0
 	var rim := DirectionalLight3D.new()
 	rim.light_color = Color("86c9ed")
-	rim.light_energy = .48
+	rim.light_energy = .76
 	rim.rotation_degrees = Vector3(-22,152,0)
 	add_child(rim)
 	var floor_mesh := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(13.1,9.25)
 	plane.material = floor_mat
-	floor_mat.albedo_color = Color("c1c2cf")
-	floor_mat.roughness = .79
+	floor_mat.albedo_color = Color("acaaa9")
+	floor_mat.roughness = .58
 	floor_mat.metallic = .18
 	floor_mesh.mesh = plane
 	add_child(floor_mesh)
@@ -75,7 +75,7 @@ func _ready():
 		add_child(light)
 		lamps.append(light)
 	hero_light.omni_range = 1.82
-	hero_light.light_energy = .68
+	hero_light.light_energy = 1.05
 	add_child(hero_light)
 	var relief := StandardMaterial3D.new()
 	relief.albedo_texture = preload("res://assets/relief.png")
@@ -106,6 +106,12 @@ func _ready():
 			block.mesh = tile
 			block.position = Vector3(side*6.11,.27,-3.25+1.58*i)
 			add_child(block)
+	add_child(flash)
+	flash.omni_range = 3.65
+	blood.size = Vector2.ONE
+	var stain := ShaderMaterial.new()
+	stain.shader = preload("res://world/blood.gdshader")
+	blood.material = stain
 	build(false)
 
 func build(second: bool):
@@ -114,6 +120,16 @@ func build(second: bool):
 	floor_mat.albedo_texture = ALTAR if second else QUARANTINE
 	for l in lamps:
 		l.light_color = accent
+	for prop in props:
+		prop.queue_free()
+	props.clear()
+	for side in [-1,1]:
+		for i in 5:
+			var type: int = [2,0,3,0,2][i] if second else [0,1,0,1,0][i]
+			decorate(type,side*6.19,-3.25+i*1.76,[2.62,1.72,1.91,1.06][type])
+		for i in 3:
+			decorate([3,2,0][i] if second else [3,1,0][i],side*(1.04+i*1.965),-4.01,1.06 if i==0 else 1.79)
+	decorate(2 if second else 0,0,-3.99,1.9)
 	setting.begin()
 	# Deep plinth with a narrow illuminated lip and separate brass inlay.
 	box(Vector3(0,-.65,0),Vector3(12.48,1.27,8.85),BLACK)
@@ -133,7 +149,7 @@ func build(second: bool):
 				setting.link(a,a.lerp(b,.7),.142 if j else .114,RIM if i%7==0 else IRON)
 		for i in 6:
 			var base := Vector3(x*1.075,0,-4.16+i*1.58)
-			tower(base,accent,2.9-i*.31)
+			tower(base,accent,.78-i*.09)
 			if i < 5:
 				for j in 4:
 					var a := base+Vector3(sign_x*(.3+j*.14),.7,0)
@@ -195,5 +211,51 @@ func sync(game):
 	hero_light.position = world(game.pos,.8)
 	hero_light.light_color = game.tint()
 	for i in lamps.size():
-		lamps[i].light_energy = 2.25+sin(t*3+i)*.6
+		lamps[i].light_energy = 2.10+sin(t*3+i)*.38
+	flash.light_color = Color("ff8737")
+	flash.light_energy = game.kick*1.55
+	flash.position = world(game.pos+game.aim*37,.69)
+	if game.rig.blast>0:
+		flash.position = world(game.rig.center,.86)
+		flash.light_energy = game.rig.blast*28
 	cast.update_actors(game)
+
+var flash := OmniLight3D.new()
+var props: Array[Sprite3D] = []
+var blood := PlaneMesh.new()
+var pools: Array[MeshInstance3D] = []
+var cursor := 0
+
+func decorate(id: int,x: float,z: float,height: float):
+	var icon := Sprite3D.new()
+	icon.texture = preload("res://assets/props.png")
+	icon.region_enabled = true
+	icon.region_rect = Rect2(627*(id%2),627*(id>>1),627,627)
+	icon.pixel_size = height/627
+	icon.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	icon.position = Vector3(x,height*.56,z)
+	icon.no_depth_test = true
+	icon.render_priority = -2
+	icon.modulate = Color("ccc4c1") if id!=3 else Color.WHITE
+	icon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(icon)
+	props.append(icon)
+
+func splatter(at: Vector2,size: float):
+	if pools.size()<=cursor:
+		var spot := MeshInstance3D.new()
+		spot.mesh = blood
+		spot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(spot)
+		pools.append(spot)
+	var pool := pools[cursor]
+	pool.position = world(at,.009+cursor*.0001)
+	pool.rotation.y = cursor*2.43
+	pool.scale = Vector3(size,1,size*.83)
+	pool.visible = true
+	cursor = (cursor+1)%52
+
+func wash():
+	for pool in pools:
+		pool.visible = false
+	cursor = 0

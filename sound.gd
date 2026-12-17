@@ -1,56 +1,47 @@
 extends Node
 
-var bank := {}
 var muted := false
+var sampler := RandomNumberGenerator.new()
+const SHOTS := [preload("res://assets/audio/shot1.wav"), preload("res://assets/audio/shot2.wav"), preload("res://assets/audio/shot3.wav")]
+const BANK := {
+	"scatter":preload("res://assets/audio/scatter.wav"),
+	"recall":preload("res://assets/audio/recall.wav"),
+	"dash":preload("res://assets/audio/dash.wav"),
+	"impact":preload("res://assets/audio/crush.wav"),
+	"hurt":preload("res://assets/audio/flesh.wav"),
+	"heart":preload("res://assets/audio/bolt.wav"),
+	"grow":preload("res://assets/audio/bell.wav"),
+	"roar":preload("res://assets/audio/abyssal.wav"),
+	"warn":preload("res://assets/audio/alarm.wav"),
+	"break":preload("res://assets/audio/fracture.wav"),
+	"pulse":preload("res://assets/audio/burst.wav"),
+	"laser":preload("res://assets/audio/laser.wav"),
+	"burst":preload("res://assets/audio/burst.wav"),
+	"harvest":preload("res://assets/audio/harvest.wav"),
+}
 
 func _ready():
-	for key in ["shoot", "recall", "dash", "impact", "hurt", "heart", "grow", "roar", "warn", "break", "pulse"]:
-		var params: Array = {
-			"shoot":[900, 160, 0.09, .25],
-			"recall":[150, 890, .32, .08],
-			"dash":[500, 60, .2, .6],
-			"impact":[125, 40, .12, .7],
-			"hurt":[255, 42, .37, .45],
-			"heart":[86, 40, .28, .04],
-			"grow":[390, 1170, .52, .01],
-			"warn":[230, 760, .72, .02],
-			"break":[1340, 60, .26, .58],
-			"pulse":[290, 38, .55, .13],
-			"roar":[99, 28, 1.6, .35]
-		}[key]
-		bank[key] = synth(params)
-
-func synth(params: Array) -> AudioStreamWAV:
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_16_BITS
-	stream.mix_rate = 22050
-	var count := int(stream.mix_rate * params[2])
-	var data := PackedByteArray()
-	data.resize(count * 2)
-	var phase := 0.0
-	for i in count:
-		var t := float(i) / count
-		phase += TAU * lerpf(params[0], params[1], t) / stream.mix_rate
-		var wave := sin(phase) + .28 * sin(phase*1.51) + randf_range(-1,1) * float(params[3])
-		data.encode_s16(i*2, int(15000 * wave * minf(1,t*40) * pow(1-t,1.8)))
-	stream.data = data
-	return stream
+	sampler.randomize()
+	var master := AudioServer.get_bus_index("Master")
+	if AudioServer.get_bus_effect_count(master)==0:
+		AudioServer.add_bus_effect(master,AudioEffectLimiter.new())
 
 func play(key: String, volume := -9.0):
-	if muted or get_child_count() >= 18:
+	if muted or get_child_count() - score.size() >= 22:
 		return
 	var voice := AudioStreamPlayer.new()
 	add_child(voice)
-	voice.stream = bank[key]
+	voice.stream = SHOTS[sampler.randi_range(0,2)] if key=="shoot" else BANK[key]
 	voice.volume_db = volume
-	voice.pitch_scale = randf_range(.94,1.06)
+	voice.pitch_scale = sampler.randf_range(.89,1.09)
 	voice.finished.connect(voice.queue_free)
 	voice.play()
 
 const STEMS := [
 	preload("res://assets/music/abyss.ogg"),preload("res://assets/music/iron.ogg"),
 	preload("res://assets/music/alto.ogg"),preload("res://assets/music/soprano.ogg"),
-	preload("res://assets/music/bass.ogg")
+	preload("res://assets/music/bass.ogg"),
+	preload("res://assets/music/refuge.ogg"),preload("res://assets/music/ritual.ogg")
 ]
 var score: Array[AudioStreamPlayer] = []
 var music := true
@@ -67,8 +58,11 @@ func mix(g,dt: float):
 			player.play()
 			score.append(player)
 	var battle: bool = g.mode == g.Mode.LIVE
-	var targets := [-15,-50,-60,-60,-60]
+	var targets := [-60,-60,-60,-60,-60,-13,-60]
 	if battle:
+		targets[5] = -60
+		targets[0] = -17
+		targets[6] = -21+g.rig.bond*.09 if g.frenzy<=0 else -10
 		targets[1] = -11 if g.nurse or g.choir_started or g.frenzy>0 else -17
 		if g.second:
 			for i in 3:
@@ -76,4 +70,4 @@ func mix(g,dt: float):
 		elif g.nurse:
 			targets[4] = -19
 	for i in score.size():
-		score[i].volume_db = move_toward(score[i].volume_db,targets[i] if music and not muted else -70,dt*48)
+		score[i].volume_db = move_toward(score[i].volume_db,targets[i] if music and not muted else -70,dt*(83 if muted or not music else 34))

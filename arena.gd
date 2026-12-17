@@ -5,6 +5,11 @@ const Campaign := preload("res://campaign.gd")
 const KEYART := preload("res://assets/keyart.png")
 const CHOIR := preload("res://assets/choir.png")
 const SERIF := preload("res://assets/NotoSerif-Regular.ttf")
+const Arsenal := preload("res://arsenal.gd")
+const Refuge := preload("res://refuge.gd")
+var rig := Arsenal.new()
+var hub := Refuge.new()
+var grade := ColorRect.new()
 var stage := World.new()
 var campaign := Campaign.new()
 var shards: Array[Dictionary] = []
@@ -57,7 +62,7 @@ const MUTATIONS := [
 	["Парный нерв","Резонанс от двух целей"],
 	["Разряд","Резонанс бьёт врагов на 32"]
 ]
-enum Mode { TITLE, LIVE, PICK, PAUSE, DEAD, WON, ARMORY, COCOON, ARCHIVE }
+enum Mode { TITLE, LIVE, PICK, PAUSE, DEAD, WON, ARMORY, COCOON, ARCHIVE, HUB, SHOP }
 enum Kind { CRAWLER, EYE, NURSE, REAPER, VOICE, CANTOR }
 enum State { FLY, PIN, RETURN }
 
@@ -153,10 +158,20 @@ func _ready():
 	init_art()
 	add_child(stage)
 	stage.visible = false
+	grade.size = Vector2(1280,720)
+	grade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grade.show_behind_parent = true
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://world/grade.gdshader")
+	grade.material = material
+	grade.visible = false
+	add_child(grade)
 	campaign.load_progress()
 	shard_rng.randomize()
 
 func start():
+	rig = Arsenal.new()
+	stage.wash()
 	second = false
 	choir_started = false
 	choir_clock = 0
@@ -169,7 +184,7 @@ func start():
 	energy = 0
 	frenzy = 0
 	boss_kills = 0
-	campaign.rerolls = 1 + int(campaign.cleared.has(true))
+	campaign.rerolls = 1 + int(campaign.cleared.has(true))+int(campaign.owns(Campaign.SUPPLY))
 	shards.clear()
 	waves = Waves.new()
 	evolution = Evolution.new()
@@ -270,14 +285,19 @@ func _unhandled_input(event):
 			elif key == KEY_L or (click and ARCHIVE_RECT.has_point(get_local_mouse_position())):
 				mode = Mode.ARCHIVE
 			elif key == KEY_ENTER or (click and button_rect().has_point(get_local_mouse_position())):
-				mode = Mode.ARMORY
+				mode = Mode.HUB
 				audio.play("grow")
+		Mode.HUB, Mode.SHOP:
+			hub.input(self,key,click)
 		Mode.ARCHIVE:
 			if key in [KEY_ESCAPE,KEY_ENTER] or click:
-				mode = Mode.TITLE
+				mode = Mode.HUB
 		Mode.ARMORY, Mode.COCOON:
 			if mode == Mode.ARMORY and key == KEY_ESCAPE:
-				mode = Mode.TITLE
+				mode = Mode.HUB
+				return
+			if mode == Mode.COCOON and (key==KEY_4 or (click and Refuge.REFUSE.has_point(get_local_mouse_position()))):
+				enter_temple(3)
 				return
 			for i in 3:
 				if key == KEY_1+i or (click and card_rect(i).has_point(get_local_mouse_position())):
@@ -288,13 +308,12 @@ func _unhandled_input(event):
 						enter_temple(i)
 					break
 		Mode.DEAD, Mode.WON:
-			if key == KEY_ESCAPE:
-				mode = Mode.TITLE
-			elif key in [KEY_ENTER,KEY_R] or (click and button_rect().has_point(get_local_mouse_position())):
-				mode = Mode.ARMORY
+			if key in [KEY_ESCAPE,KEY_ENTER,KEY_R] or (click and button_rect().has_point(get_local_mouse_position())):
+				mode = Mode.HUB
 		Mode.PAUSE:
 			if key == KEY_T:
-				mode = Mode.TITLE
+				settle(false)
+				mode = Mode.HUB
 			elif key in [KEY_ESCAPE, KEY_ENTER] or (click and button_rect().has_point(get_local_mouse_position())):
 				mode = Mode.LIVE
 		Mode.LIVE:
@@ -325,6 +344,8 @@ func dash(dir: Vector2):
 	dash_left = .145
 	invuln = maxf(invuln,.27)
 	audio.play("dash")
+	if campaign.owns(Campaign.MINES) and rig.rank[1]:
+		rig.plant(pos)
 	if graft == 0:
 		rings.append({"p":pos,"life":.32,"radius":175.0})
 		for e in enemies.duplicate():
@@ -343,8 +364,11 @@ func _process(dt):
 			tick(step, movement(), stage.ground(get_local_mouse_position()), auto_fire or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
 			remaining -= step
 	stage.visible = mode in [Mode.LIVE,Mode.PICK,Mode.PAUSE,Mode.DEAD,Mode.WON]
+	grade.visible = stage.visible
 	if stage.visible:
 		stage.sync(self)
+		grade.material.set_shader_parameter("clock",elapsed)
+		grade.material.set_shader_parameter("bond",rig.bond*.01)
 	if music_ready:
 		audio.mix(self,dt)
 	queue_redraw()
@@ -384,7 +408,7 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		shoot()
 	if elapsed >= next_beat:
 		next_beat = elapsed + (.68 if nurse else 1.2)
-		audio.play("heart",-14)
+		audio.play("heart",-23)
 	if second:
 		temple(dt)
 	else:
@@ -401,6 +425,7 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		next_cyst += 22
 	move_enemies(dt)
 	move_needles(dt)
+	rig.update(self,dt)
 	for b in bullets.duplicate():
 		b.p += b.v*dt
 		if not FIELD.grow(30).has_point(b.p):
@@ -413,6 +438,7 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		p.life -= dt
 		if p.life <= 0:
 			particles.erase(p)
+	rig.rescue(self)
 	if hp <= 0:
 		finish(false)
 	elif choir_started and not (voice_alive(0) or voice_alive(1) or voice_alive(2)):
@@ -421,20 +447,14 @@ func tick(dt: float, dir: Vector2, mouse: Vector2, fire: bool):
 		if quick:
 			finish(true)
 		else:
+			rig.collect(self,0,true)
 			mode = Mode.COCOON
 			audio.play("grow")
 	elif xp >= goal:
 		xp -= goal
 		level += 1
 		goal += 4
-		choices = range(MUTATIONS.size())
-		if erase:
-			choices.erase(5)
-		if threshold == 2:
-			choices.erase(8)
-		if discharge:
-			choices.erase(9)
-		choices.shuffle()
+		choices = rig.hand(self)
 		mode = Mode.PICK
 		audio.play("grow")
 
@@ -475,6 +495,12 @@ func direct_encounter(dt: float):
 			spawn(Kind.EYE if elapsed > 8 and randf()<Waves.EYES[w] else Kind.CRAWLER)
 
 func pick(id: int):
+	mode = Mode.LIVE
+	invuln = maxf(invuln,.6)
+	if id>=Arsenal.FIRST:
+		rig.upgrade(self,id-Arsenal.FIRST)
+		return
+	rig.link_hive(self)
 	var previous := evolution.form
 	evolution.acquire(id)
 	if evolution.form != previous:
@@ -493,8 +519,6 @@ func pick(id: int):
 		7: damage *= 1.7
 		8: threshold = 2
 		9: discharge = true
-	mode = Mode.LIVE
-	invuln = maxf(invuln,.6)
 
 func shoot():
 	firing_cd = interval*(.55 if frenzy>0 else 1.0)
@@ -506,7 +530,7 @@ func shoot():
 		n.bounces = 2 if cast_type==2 else 0
 		n.dir = aim.rotated((i-(count-1)*.5)*(.16 if cast_type==1 else .11)+randf_range(-.025,.025))
 		needles.append(n)
-	audio.play("shoot",-16)
+	audio.play("scatter" if cast_type==1 else "shoot",-6 if cast_type==1 else -10)
 
 func recall():
 	var count := 0
@@ -527,7 +551,13 @@ func recall():
 	if count:
 		recalled = true
 		shake = minf(count*.2,4)
-		audio.play("recall",-4)
+		audio.play("recall",-9)
+		if count>=5 and rig.bond==0:
+			rig.laser_cd -= .55
+			rig.bomb_cd -= .55
+		for item in rig.loot:
+			if item.p.distance_to(pos)<245:
+				item.pull = true
 
 func move_needles(dt: float):
 	for n in needles.duplicate():
@@ -586,6 +616,8 @@ func crack_cyst(n: Needle):
 		if node.hp <= 0:
 			cysts.erase(node)
 			energy = minf(100,energy+25)
+			if campaign.owns(Campaign.REPAIR):
+				hp = mini(max_hp,hp+1)
 			rings.append({"p":node.pos,"life":.32,"radius":172.0})
 			splinter(node)
 			burst(node.pos,AMBER,14)
@@ -597,6 +629,9 @@ func crack_cyst(n: Needle):
 			break
 
 func mark(point: Vector2, caption: String, tint: Color):
+	for prior in marks:
+		if prior.p.distance_to(point)<66 and prior.life>.5:
+			prior.p.y -= 24
 	marks.append({"p":point,"caption":caption,"tint":tint,"life":.75})
 
 func return_hit(n: Needle, e: Enemy, rear: bool):
@@ -610,7 +645,7 @@ func return_hit(n: Needle, e: Enemy, rear: bool):
 		hit_stop = .05
 	if not n.wave.targets.has(e):
 		if frenzy <= 0:
-			energy = minf(100,energy+5)
+			energy = minf(100,energy+(9 if rig.bond>=20 else 5))
 		n.wave.targets[e] = true
 		var count := n.wave.targets.size()
 		best_chain = maxi(best_chain,count)
@@ -645,6 +680,10 @@ func hit(e: Enemy, amount: float):
 	if e.hp <= 0:
 		enemies.erase(e)
 		kills += 1
+		stage.splatter(e.pos,2.8 if e.kind in [Kind.NURSE,Kind.VOICE] else (1.72 if e.elite else .94))
+		rig.drop(self,e)
+		if rig.bond>=60 and kills%14==0:
+			hp = mini(max_hp,hp+1)
 		if e.kind in [Kind.VOICE,Kind.NURSE]:
 			boss_kills += 1
 			bullets.clear()
@@ -823,9 +862,26 @@ func boss_ai(e: Enemy, dist: float, dt: float):
 func tint() -> Color:
 	return MINT if evolution.form < 0 else Evolution.COLORS[evolution.form]
 
+func settle(won: bool):
+	if rig.banked:
+		return
+	rig.banked = true
+	hub.whisper = "Торговец молча пересчитывает янтарь. Шлюз снова открыт."
+	if rig.bond==100:
+		hub.whisper = "Из капсулы доносится твой голос. Он просит оставить дверь открытой."
+	elif rig.bond>0:
+		hub.whisper = "Под кожей что-то шевелится в такт гулу машин."
+	elif won:
+		hub.whisper = "За шлюзом тихо. Впервые за долгое время ты слышишь своё дыхание."
+	if won:
+		rig.collect(self,0,true)
+		if rig.bond==0:
+			rig.bonus = ceili(rig.amber*.5)
+	campaign.record(kills,cast_type,won and second,rig.amber+rig.bonus,rig.bond)
+
 func finish(won: bool):
 	mode = Mode.WON if won else Mode.DEAD
-	campaign.record(kills,cast_type,won and second)
+	settle(won)
 	audio.play("grow" if won else "roar")
 
 func splinter(e: Enemy):
@@ -848,19 +904,25 @@ func awaken():
 		hp = mini(max_hp,hp+3)
 	rings.append({"p":pos,"life":.32,"radius":510.0})
 	audio.play("pulse")
-	mark(pos,"ПРОБУЖДЕНИЕ",MINT)
+	mark(pos,"ПРОБУЖДЕНИЕ" if rig.bond else "ФОРСАЖ",MINT)
 
 func reroll():
 	if campaign.rerolls<=0:
 		return
 	campaign.rerolls -= 1
-	var old := choices.slice(0,3)
-	var fresh := choices.slice(3)
-	fresh.shuffle()
-	choices = fresh+old
+	choices = rig.hand(self,choices.slice(0,3))
 	audio.play("grow")
 
 func enter_temple(id: int):
+	stage.wash()
+	rig.bombs.clear()
+	rig.beams.clear()
+	rig.blast = 0
+	if id==3:
+		rig.upgrade(self,0)
+		rig.upgrade(self,1)
+	else:
+		rig.link_hive(self)
 	graft = id
 	if id==2:
 		max_hp += 4
@@ -957,7 +1019,6 @@ func temple(dt: float):
 func pellet(e: Enemy, dir: Vector2, speed: float):
 	bullets.append({"p":e.pos+dir*e.radius,"v":dir*speed})
 
-const FLOOR := preload("res://assets/block.png")
 const ATLAS := preload("res://assets/actors.png")
 const REGIONS := [
 	Rect2(18,25,530,540), Rect2(564,0,688,626),
@@ -1029,9 +1090,25 @@ func _draw():
 	if mode == Mode.TITLE:
 		title()
 		return
+	if mode in [Mode.HUB,Mode.SHOP]:
+		hub.draw(self)
+		return
 	if mode in [Mode.ARMORY, Mode.COCOON, Mode.ARCHIVE]:
 		lobby()
 		return
+	for side in [-1,1]:
+		var light := Color("b788ff") if second else Color("ff4822")
+		for i in 3:
+			var p := Vector2(640+side*(471+i*68),145+i*213)
+			glow(p,133,Color(light,.115+.04*sin(i+elapsed*3)))
+			glow(p,48,Color(light,.15))
+		var candle := Vector2(640+side*83,89)
+		glow(candle,89,Color(AMBER,.24+.034*sin(elapsed*7)))
+		glow(candle,24,Color(AMBER,.32))
+	rig.draw(self)
+	for i in 68:
+		var p := Vector2(fposmod(i*237+sin(i+elapsed*.68)*28,1280),664-fmod(elapsed*(6+i%19)+i*397,630))
+		glow(p,3+i%3,Color(GOLD,.15+.12*sin(i+elapsed*2)))
 	for t in trails:
 		draw_line(project(t.a),project(t.b),Color(MINT,t.life*1.6),1.5,true)
 	for ring in rings:
@@ -1076,7 +1153,7 @@ func _draw():
 	var hero := project(pos)
 	glow(hero,47,Color(tint(),.16))
 	if kick > 0:
-		glow(project(pos+aim*29),26,Color(MINT,kick*.85))
+		glow(project(pos+aim*29),37,Color(AMBER,kick*.87))
 	circle_on_plane(pos,24,Color(MINT,.9 if invuln>0 else .45),1.2)
 	draw_circle(hero,3,MINT)
 	if frenzy>0:
@@ -1105,7 +1182,7 @@ func hud():
 	rule(640,60,640,Color("af8664"))
 	rule(640,664,640,Color("af8664"))
 	var form := evolution.form
-	label_at(Evolution.NAMES[form].to_upper() if form >= 0 else "ОСОБЬ  01",22,25,13,Evolution.COLORS[form] if form >= 0 else BONE)
+	label_at(Evolution.NAMES[form].to_upper() if form >= 0 else rig.path().to_upper(),22,25,13,Evolution.COLORS[form] if form >= 0 else BONE)
 	label_at("РОЙ   %02d" % (capacity-needles.size()),25,47,13,MINT)
 	for i in max_hp:
 		draw_rect(Rect2(117+i*186.0/max_hp,14,184.0/max_hp-2,12),RED if i<hp else Color("45242b"))
@@ -1139,7 +1216,9 @@ func hud():
 			if i == w:
 				bar.size.x *= waves.local_time(elapsed)/Waves.DURATION
 				draw_rect(bar,MINT)
-	label_at("МУТАЦИЯ   %02d" % level,960,25,13)
+	label_at("СВЯЗЬ    %d%%"%rig.bond,320,25,13,RED if rig.bond else GOLD)
+	label_at("ЯНТАРЬ  %d"%rig.amber,320,47,14,GOLD)
+	label_at("УРОВЕНЬ   %02d" % level,960,25,13)
 	draw_rect(Rect2(960,37,122,5),Color("343433"))
 	draw_rect(Rect2(960,37,122*minf(1,float(xp)/goal),5),MINT)
 	label_at("%02d:%02d"%[int(elapsed/60),int(elapsed)%60],1140,40,28)
@@ -1147,10 +1226,11 @@ func hud():
 	label_at("ПРОБЕЛ   /   РЫВОК",26,688,14,MINT if dash_cd<=0 else DIM)
 	draw_rect(Rect2(26,699,150*(1-dash_cd/dash_delay),3),MINT)
 	label_at("РЕЗОНАНС   ×%d" % threshold,204,699,13,MINT if discharge else DIM)
-	var hint := "E    П Р О Б У Ж Д Е Н И Е     %d%%" % int(energy)
+	var power := "ПРОБУЖДЕНИЕ" if rig.bond else "ФОРСАЖ"
+	var hint := "E    %s     %d%%" % [power,int(energy)]
 	var accent := MINT if energy>=100 else DIM
 	if frenzy>0:
-		hint = "ПРОБУЖДЕНИЕ    /    %.1f" % frenzy
+		hint = "%s    /    %.1f" % [power,frenzy]
 		accent = AMBER
 	elif not recalled and needles.size()>4:
 		hint = "ПКМ    /    ПОЗОВИ ИХ ОБРАТНО"
@@ -1177,6 +1257,12 @@ func hud():
 	draw_rect(Rect2(475,706,330,3),Color("202830"))
 	draw_rect(Rect2(475,706,330*(frenzy/5 if frenzy>0 else energy/100),3),AMBER if frenzy>0 else MINT)
 	label_at(hint,640,694,16,accent,true)
+	for i in 2:
+		if rig.rank[i]:
+			var x := 814+i*98
+			label_at(("ЛАЗЕР" if i==0 else "БОМБА")+"  %d"%rig.rank[i],x,690,13,GOLD)
+			var cd := rig.laser_cd/1.6 if i==0 else rig.bomb_cd/3.2
+			draw_rect(Rect2(x,699,79*(1-clampf(cd,0,1)),2),GOLD)
 	label_at("F   АВТО   "+("ВКЛ" if auto_fire else "ВЫКЛ"),1012,698,13,MINT if auto_fire else DIM)
 	label_at("M   ЗВУК   "+("ВЫКЛ" if audio.muted else "ВКЛ"),1140,698,13,DIM)
 
@@ -1221,7 +1307,7 @@ func title():
 	label_at("Г Л А В А    I    /    К А Р А Н Т И Н" if quick else "К А Р А Н Т И Н     /     С О Б О Р",94,333,16,MINT)
 	var hot := button_rect().has_point(get_local_mouse_position())
 	draw_rect(button_rect(),Color("fff0d2") if hot else GOLD)
-	label_at("ENTER        НАЧАТЬ ЗАБЕГ",272,424,18,Color("111012"),true)
+	label_at("ENTER        В УБЕЖИЩЕ",272,424,18,Color("111012"),true)
 	for rect in [MODE_RECT,ARCHIVE_RECT]:
 		draw_rect(rect,Color("0b0d10dd"))
 		draw_rect(rect,MINT if rect.has_point(get_local_mouse_position()) else Color("766249"),false,1)
@@ -1229,7 +1315,7 @@ func title():
 	label_at("L      Летопись улья",271,551,16,BONE,true)
 	label_at("M    Звук  "+("выкл" if audio.muted else "вкл")+"        N    Музыка  "+("вкл" if audio.music else "выкл"),90,657,14,DIM)
 	label_at("F11    На весь экран",94,693,13,DIM)
-	label_at("I    /    П Е Р В Ы Й    З О В",1060,671,13,GOLD,true)
+	label_at("0.3    /    Ц Е Н А   С В Я З И",1060,671,13,GOLD,true)
 
 func lobby():
 	backdrop()
@@ -1243,13 +1329,14 @@ func lobby():
 			actor(5+i,Vector2(x,361),164,Vector2.DOWN)
 			serif(Campaign.NAMES[i],x,490,28)
 			label_at("ПЕЧАТЬ ПОЛУЧЕНА" if campaign.cleared[i] else "ПЕЧАТЬ ЗАКРЫТА",x,530,14,MINT if campaign.cleared[i] else DIM,true)
-		label_at("Победи Хор каждой атакой. Первая печать даёт дополнительную замену мутаций.",640,603,17,GOLD,true)
-		label_at("ESC    Назад",640,660,16,DIM,true)
+		label_at("Победи Хор каждой атакой. Первая печать даёт дополнительную замену карт.",640,603,17,GOLD,true)
+		label_at("Человек   %d     /     Полное слияние   %d     /     Янтарь   %d"%[campaign.human_wins,campaign.hive_wins,campaign.balance],640,266,16,GOLD,true)
+		label_at("ESC    В убежище",640,660,16,DIM,true)
 		return
 	var arm := mode==Mode.ARMORY
-	serif("Выбери рой" if arm else "Кокон Кормилицы",640,117,48)
+	serif("Выбери оружие" if arm else "Кокон Кормилицы",640,117,48)
 	rule(640,145,264)
-	label_at("Начальная атака определит поведение игл" if arm else "Приживи один орган. Сохрани все мутации и восстанови здоровье.",640,179,18,DIM,true)
+	label_at("Начальная атака определит поведение игл" if arm else "Орган даёт +20% связи. Любой выбор полностью восстановит здоровье.",640,179,18,DIM,true)
 	for i in 3:
 		var rect := card_rect(i)
 		var x := rect.get_center().x
@@ -1278,45 +1365,39 @@ func lobby():
 		serif(data[0],x,408,25,BONE)
 		label_at(data[1],x,451,16,c,true)
 		label_at(data[2],x,485,15,DIM,true)
-	label_at("1    /    2    /    3        Выбор" if not arm else "WASD    Движение      ЛКМ    Атака      ПКМ    Возврат      Пробел    Рывок      E    Пробуждение",640,594,16,BONE,true)
+	if not arm:
+		draw_rect(Refuge.REFUSE,Color("39281e") if Refuge.REFUSE.has_point(get_local_mouse_position()) else Color("120f0c"))
+		draw_rect(Refuge.REFUSE,GOLD,false,1)
+		label_at("4     Отказаться от органа    /    Лазер и бомбы +1 ур.    /    Связь без изменений",640,589,17,GOLD,true)
+	else:
+		label_at("WASD    Движение      ЛКМ    Атака      ПКМ    Возврат      Пробел    Рывок      E    Форсаж",640,594,16,BONE,true)
 	label_at("ESC    Назад        /        1    2    3    Выбор" if arm else "Далее     /     Собор голосов",640,650,15,GOLD,true)
 
 func overlay():
 	draw_rect(Rect2(0,0,1280,720),Color("040609d9"))
 	if mode == Mode.PICK:
-		label_at("Э В О Л Ю Ц И Я",640,136,35,BONE,true)
-		label_at("Форму даёт ведущая ветка с двумя и более очками",640,174,17,DIM,true)
-		for i in 3:
-			var rect := card_rect(i)
-			var id: int = choices[i]
-			var branch: int = Evolution.BRANCH[id]
-			var c: Color = Evolution.COLORS[branch]
-			var hover := rect.has_point(get_local_mouse_position())
-			draw_rect(rect,Color("101517"))
-			draw_rect(rect,Color(c,.12 if hover else .025))
-			draw_rect(rect,c if hover else Color(c,.5),false,2 if hover else 1)
-			var x := rect.get_center().x
-			label_at("0%d" % (i+1),x-138,242,15,c)
-			actor(5+branch,Vector2(x,286),122,Vector2.DOWN)
-			label_at(Evolution.NAMES[branch].to_upper()+"   /   %d  >  %d" % [evolution.ranks[branch],evolution.ranks[branch]+1],x,375,15,c,true)
-			label_at(MUTATIONS[id][0],x,427,23,BONE,true)
-			label_at(MUTATIONS[id][1],x,467,16,DIM,true)
-			label_at("Форма    ·    "+Evolution.BONUS[branch],x,503,14,c,true)
-		label_at("При равенстве лидирует последняя выбранная ветка",640,582,16,DIM,true)
+		hub.cards(self)
 		draw_rect(REROLL_RECT,GOLD if campaign.rerolls else DIM,false,1)
 		label_at("R     Заменить    /    %d" % campaign.rerolls,640,627,16,GOLD if campaign.rerolls else DIM,true)
 	else:
 		var form := evolution.form
 		var tint: Color = Evolution.COLORS[form] if form >= 0 else BONE
-		actor(player_sprite(),Vector2(181,325),212,Vector2.DOWN)
-		label_at(Evolution.NAMES[form] if form>=0 else "Особь 01",181,478,24,tint,true)
+		if rig.bond==0:
+			hub.relic(self,5,Vector2(181,325),220)
+		else:
+			actor(player_sprite(),Vector2(181,325),212,Vector2.DOWN)
+		label_at(Evolution.NAMES[form] if form>=0 else rig.path(),181,478,24,tint,true)
 		if form>=0:
 			label_at(Evolution.BONUS[form],181,510,15,tint,true)
-		label_at("М У Т А Ц И И",1100,175,16,BONE,true)
-		var y := 211
+		label_at("С Н А Р Я Ж Е Н И Е",1100,134,16,BONE,true)
+		var y := 171
+		for id in rig.rank.size():
+			if rig.rank[id]:
+				label_at("%s   ×%d" % [Arsenal.TECH[id][0],rig.rank[id]],1100,y,16,GOLD,true)
+				y += 28
 		for id in evolution.inventory:
 			label_at("%s   ×%d" % [MUTATIONS[id][0],evolution.inventory[id]],1100,y,16,Evolution.COLORS[Evolution.BRANCH[id]],true)
-			y += 32
+			y += 28
 		var caption := "ПАУЗА"
 		if mode == Mode.WON and second:
 			label_at("Печать улья    /    "+Campaign.NAMES[cast_type]+"    /    Побед   %d" % campaign.wins,640,181,19,GOLD,true)
@@ -1326,10 +1407,11 @@ func overlay():
 		if mode == Mode.DEAD:
 			caption = "СВЯЗЬ ПОТЕРЯНА"
 		label_at("СОБОР    /    "+Campaign.GRAFTS[graft][0].to_upper() if second else ("БЛИЦ" if quick else "ВОЛНА  %d / 5     ·     ЭЛИТА  %d" % [waves.index+1,elites_killed]),640,232,16,MINT,true)
-		label_at("T    В меню" if mode == Mode.PAUSE else "ESC    В меню",640,578,15,DIM,true)
+		label_at("T    Завершить забег и забрать янтарь" if mode == Mode.PAUSE else "ESC    В убежище",640,578,15,DIM,true)
 		serif(caption,640,303,42)
-		label_at(Campaign.NAMES[cast_type]+"    /    E   Пробуждение    /    N   Музыка "+("вкл" if audio.music else "выкл"),640,620,15,GOLD,true)
+		label_at("%s    /    Связь  %d%%    /    Янтарь  +%d"%[rig.path(),rig.bond,rig.amber]+("   +%d за человечность"%rig.bonus if rig.bonus else ""),640,337,16,GOLD,true)
+		label_at(Campaign.NAMES[cast_type]+"    /    E   "+("Пробуждение" if rig.bond else "Форсаж")+"    /    N   Музыка "+("вкл" if audio.music else "выкл"),640,620,15,GOLD,true)
 		label_at("Уничтожено   %d      /      Уровень   %d      /      Время   %d с" % [kills,level,int(elapsed)],640,371,20,DIM,true)
 		label_at("Целей за возврат   %d       /       Резонанс   %d       /       Срывов   %d" % [best_chain,pulses,interrupts],640,407,17,MINT,true)
 		label_at("V    Тряска камеры   "+("вкл" if shake_enabled else "выкл"),640,545,15,DIM,true)
-		button("ENTER    /    ПРОДОЛЖИТЬ" if mode == Mode.PAUSE else "ENTER    /    ЕЩЁ РАЗ")
+		button("ENTER    /    ПРОДОЛЖИТЬ" if mode == Mode.PAUSE else "ENTER    /    В УБЕЖИЩЕ")

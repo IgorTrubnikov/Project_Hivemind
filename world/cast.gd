@@ -37,6 +37,7 @@ func shadow(r: float):
 func update_actors(g):
 	begin()
 	time = g.elapsed
+	used = 0
 	for icon in portraits:
 		icon.visible = false
 	for e in g.enemies:
@@ -45,6 +46,7 @@ func update_actors(g):
 			g.Kind.EYE:
 				origin(e.pos,Vector2.DOWN,1.58 if e.elite else 1.0)
 				eye(e.elite,shell)
+				plate(g.ATLAS,g.REGIONS[3],.64,Vector3(0,.55,.13),-.79,e.flash)
 			g.Kind.CANTOR:
 				origin(e.pos,Vector2.DOWN,1.0)
 				shadow(.4)
@@ -67,11 +69,25 @@ func update_actors(g):
 				var scale_by := 3.65 if e.kind==g.Kind.NURSE else (1.9 if e.elite else 1.0)
 				origin(e.pos,e.face,scale_by)
 				beast(e,shell)
+				if e.kind==g.Kind.NURSE:
+					plate(g.ATLAS,g.REGIONS[1],.62,Vector3(0,.446,.05),-PI/2,e.flash)
+				elif e.kind==g.Kind.REAPER:
+					plate(g.REAPER_TEXTURE,Rect2(Vector2.ZERO,g.REAPER_TEXTURE.get_size()),.75,Vector3(0,.42,0),-PI/2,e.flash)
+				else:
+					plate(g.ATLAS,g.REGIONS[2],.53,Vector3(0,.324,.01),-PI/2,e.flash)
 	var traveled: Vector2 = g.pos-last
 	last = g.pos
 	walk += traveled.length()*.065
 	origin(g.pos,g.aim,1.12)
 	hero(g,traveled)
+	if g.rig.bond:
+		var id: int = g.evolution.form
+		if id>=0:
+			plate(g.FORMS,g.NEW_REGIONS[id],.83,Vector3(0,.81,-.04),-PI/2,0)
+		else:
+			plate(g.ATLAS,g.REGIONS[0],.76,Vector3(0,.78,-.04),-PI/2,0)
+	for i in range(used,plates.size()):
+		plates[i].visible = false
 	for node in g.cysts:
 		origin(node.pos,Vector2.DOWN,1.0)
 		shadow(.43)
@@ -112,9 +128,14 @@ func hero(g,delta: Vector2):
 		part(BALL,shoulder,Vector3(.17,.091,.164),armor)
 		part(BALL,hand,Vector3(.09,.052,.123),DARK)
 		part(LIGHT,hand+Vector3(0,0,.075),Vector3(.045,.022,.09),dye)
-		for i in 3:
+		if g.rig.rank[0 if side==1 else 1]:
+			var mount := shoulder+Vector3(.055*side,.094,-.023)
+			link(mount,mount+Vector3(0,.03,.36),.075,BRONZE)
+			link(mount,mount+Vector3(0,.035,.26),.088,DARK)
+			part(LIGHT,mount+Vector3(0,.03,.18),Vector3(.021,.077,.072),GOLD)
+		for i in (4 if g.rig.bond==100 else (3 if g.rig.bond>0 else 0)):
 			var v := chest+Vector3(.08*side,-.02,-.076)
-			for j in 4:
+			for j in (7 if g.rig.bond==100 else 4):
 				var next := v+Vector3(side*(.081-i*.012),.035*(i-.6)+sin(time*5+i+j)*.022,-.063-j*.011)
 				link(v,next,.064-j*.008,DARK if g.evolution.form!=2 else armor)
 				v = next
@@ -210,3 +231,23 @@ func eye(elite: bool,shell: Color):
 	for i in range(-2,3):
 		var root := core+Vector3(.073*i,-.114,-.07)
 		link(root,root+Vector3(.052*cos(time*6+i),-.23,-.048),.055,DARK,SPIKE)
+
+# Detailed dorsal plates follow the pose of the articulated body in world space.
+var plates: Array[Sprite3D] = []
+var used := 0
+
+func plate(sheet: Texture2D,rect: Rect2,height: float,pivot: Vector3,angle: float,flash: float):
+	if plates.size()==used:
+		var item := Sprite3D.new()
+		item.region_enabled = true
+		item.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(item)
+		plates.append(item)
+	var item := plates[used]
+	used += 1
+	item.visible = true
+	item.texture = sheet
+	item.region_rect = rect
+	item.transform = frame*Transform3D(Basis(Vector3.RIGHT,angle),pivot)
+	item.pixel_size = height/rect.size.y
+	item.modulate = Color(1.85,1.64,1.51) if flash>0 else Color.WHITE
