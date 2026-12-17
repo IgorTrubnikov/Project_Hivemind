@@ -1,6 +1,6 @@
 extends Node3D
 # Batch rigid parts of the moving skeletons by geometry, with one draw per batch.
-enum { BALL, BOX, SPIKE, LIGHT, STRIP, HOOP, SHADE }
+enum { BALL, BOX, SPIKE, LIGHT, STRIP, HOOP, SHADE, PLATE, TALON, VEIL }
 var batches: Array[MultiMesh] = []
 var counts: Array[int] = []
 var dynamic := false
@@ -9,16 +9,13 @@ var materials := {}
 var frame := Transform3D.IDENTITY
 
 func _ready():
-	for shape in 7:
-		var mesh: PrimitiveMesh
+	for shape in 10:
+		var mesh: Mesh
 		var mat := StandardMaterial3D.new()
 		mat.vertex_color_use_as_albedo = true
 		mat.vertex_color_is_srgb = true
-		if shape in [BALL,SPIKE]:
-			mat.albedo_texture = preload("res://assets/relief.png")
-			mat.albedo_color = Color(2.7,2.55,2.35)
-		mat.metallic = .23
-		mat.roughness = .42
+		mat.metallic = .18
+		mat.roughness = .52
 		match shape:
 			BALL,LIGHT:
 				var ball := SphereMesh.new()
@@ -52,14 +49,17 @@ func _ready():
 				shadow.gradient.colors = PackedColorArray([Color(0,0,0,.96),Color(0,0,0,0)])
 				mat.albedo_texture = shadow
 				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			PLATE,TALON,VEIL:
+				mesh = sculpt(shape)
 		if shape in [LIGHT,STRIP,SHADE]:
 			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mesh.material = mat
+		if mesh is PrimitiveMesh:
+			mesh.material = mat
 		var batch := MultiMesh.new()
 		batch.transform_format = MultiMesh.TRANSFORM_3D
 		batch.use_colors = true
 		batch.mesh = mesh
-		batch.instance_count = [1560,600,1280,620,300,170,180][shape]
+		batch.instance_count = [2800,1100,1800,660,340,210,200,980,1600,20][shape]
 		batch.visible_instance_count = 0
 		batch.custom_aabb = AABB(Vector3(-15,-4,-10),Vector3(30,12,20))
 		var node := MultiMeshInstance3D.new()
@@ -119,3 +119,51 @@ func link(a: Vector3,b: Vector3,width: float,color: Color,shape := BALL):
 		return
 	var stretch := 1.0 if shape in [BOX,STRIP] else .53
 	part(shape,(a+b)*.5,Vector3(width,d.length()*stretch,width),color,Basis(Quaternion(Vector3.UP,d.normalized())))
+
+func weather(noise: Texture2D):
+	var surface := ShaderMaterial.new()
+	surface.shader = preload("res://world/surface.gdshader")
+	surface.set_shader_parameter("grain",noise)
+	surface.set_shader_parameter("moving",dynamic)
+	for index in [BALL,BOX,SPIKE,HOOP,PLATE,TALON,VEIL]:
+		var mesh := batches[index].mesh
+		if mesh is ArrayMesh:
+			mesh.surface_set_material(0,surface)
+		else:
+			mesh.material = surface
+
+# Longitudinal cross-sections of a keeled shell, a recurved barb and pleated mantle.
+# All point along +Z. Ring tuple is height, half width, half depth and arch.
+func sculpt(shape: int) -> ArrayMesh:
+	var rings: Array
+	match shape:
+		PLATE:
+			rings = [[-.52,.01,.01,-.07],[-.32,.39,.26,.06],[-.02,.49,.31,.13],[.21,.40,.25,.08],[.39,.29,.19,.03],[.54,.005,.01,-.1]]
+		TALON:
+			rings = [[0.,.39,.36,.0],[.18,.52,.44,.06],[.34,.49,.42,.1],[.64,.33,.33,.11],[.83,.21,.2,.072],[1.,.006,.01,-.05]]
+		_:
+			rings = [[-.45,.09,.09,.0],[-.35,.32,.28,.0],[-.22,.34,.27,.0],[.13,.37,.31,.01],[.38,.47,.36,.02],[.5,.54,.45,.03]]
+	var count := 48 if shape==VEIL else 12
+	var mesh := SurfaceTool.new()
+	mesh.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in rings.size():
+		var ring: Array = rings[i]
+		for j in count:
+			var a := j*TAU/count
+			var r := 1.0
+			if shape==VEIL:
+				r += .077*cos(a*16.)+.062*sin(a*7.+i*.2)
+			var h: float = sin(a)*ring[2]*r+ring[3]
+			if shape==PLATE:
+				h += .118*pow(maxf(0.,sin(a)),14)
+			var z: float = ring[0]
+			if i==rings.size()-1 and shape==VEIL:
+				z += .08*sin(a*7.)
+			mesh.add_vertex(Vector3(cos(a)*ring[1]*r,h,z))
+			if i>0:
+				var v := i*count+j
+				var u := i*count+(j+1)%count
+				for idx in [v-count,v,u,u,u-count,v-count]:
+					mesh.add_index(idx)
+	mesh.generate_normals()
+	return mesh.commit()

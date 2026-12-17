@@ -1,7 +1,6 @@
 extends RefCounted
 
-const ROOM := preload("res://assets/refuge.png")
-const RELICS := preload("res://assets/relics.png")
+const Seals := preload("res://seals.gd")
 const REFUSE := Rect2(235,555,810,54)
 const MODE := Rect2(459,625,362,46)
 const BACK := Rect2(471,631,338,48)
@@ -54,25 +53,11 @@ func input(g,key: int,click: bool):
 			return
 
 func relic(g,id: int,center: Vector2,size: float):
-	var x := [0,420,842,1254]
-	var y := [0,387,780,1254]
-	var i := id%3
-	var j := floori(id/3.0)
-	var rect := Rect2(x[i],y[j],x[i+1]-x[i],y[j+1]-y[j])
-	var extent := rect.size*size/maxf(rect.size.x,rect.size.y)
-	g.draw_texture_rect_region(RELICS,Rect2(center-extent*.5,extent),rect)
+	Seals.draw(g,id,center,size)
 
 func draw(g):
-	g.draw_texture_rect(ROOM,Rect2(0,0,1280,720),false)
+	g.backdrop()
 	var mouse: Vector2 = g.get_local_mouse_position()
-	for i in 3:
-		var point := Vector2(211+429*i,354)
-		var color: Color = [g.GOLD,g.RED,g.MINT][i]
-		var hot: bool = spot(i).has_point(mouse) and g.mode==g.Mode.HUB
-		g.glow(point,218,Color(color,(.21 if hot else .08)+.035*sin(g.clock*2+i)))
-	for i in 106:
-		var p := Vector2(fposmod(i*319.0+sin(i+g.clock*.46)*34,1280),710-fmod(i*101+g.clock*(6+i%18),690))
-		g.glow(p,4+i%5,Color(g.GOLD,.28+.23*sin(i+g.clock)))
 	if g.mode==g.Mode.SHOP:
 		g.draw_rect(Rect2(0,0,1280,720),Color("06060bec"))
 		g.serif("Мастерская",640,81,46)
@@ -100,22 +85,21 @@ func draw(g):
 		g.draw_rect(BACK,g.GOLD,false,1)
 		g.label_at("ESC    /    В убежище",640,662,16,g.BONE,true)
 	else:
-		g.serif("Убежище",640,84,51)
-		g.rule(640,109,202)
-		g.draw_rect(Rect2(296,126,688,38),Color("0b0909bc"))
-		g.label_at(whisper,640,151,16,g.BONE,true)
+		g.serif("Убежище",640,70,42)
+		g.rule(640,92,183)
+		g.draw_rect(Rect2(296,104,688,38),Color("0b0909bc"))
+		g.label_at(whisper,640,129,16,g.BONE,true)
 		g.label_at("ESC    /    В меню",45,56,14,g.DIM)
 		for i in 3:
 			var rect := spot(i)
 			var x := rect.get_center().x
 			var hot: bool = rect.has_point(mouse)
 			var c: Color = g.GOLD if i!=2 else g.MINT
-			var tab := Rect2(x-145,515,290,90)
-			g.draw_rect(tab,Color("201913ef") if hot else Color("08090beb"))
-			g.draw_rect(tab,Color(c,1.0 if hot else .56),false,1)
-			g.rule(x,515,143,c)
-			g.serif(STATIONS[i][0],x,558,29)
-			g.label_at(STATIONS[i][1],x,588,14,c,true)
+			var tab := Rect2(x-127,531,254,74)
+			g.draw_rect(tab,Color("312418ee") if hot else Color("040708de"))
+			g.rule(x,531,127,c if hot else Color(c,.65))
+			g.serif(STATIONS[i][0],x,565,27)
+			g.label_at(STATIONS[i][1],x,591,13,c,true)
 		g.draw_rect(MODE,Color("09090be9"))
 		g.draw_rect(MODE,g.GOLD if MODE.has_point(mouse) else Color("65513e"),false,1)
 		g.label_at("TAB     "+("Блиц    /    1 босс" if g.quick else "Погружение    /    2 босса"),640,654,16,g.GOLD,true)
@@ -138,12 +122,12 @@ func cards(g):
 		var hover := box.has_point(g.get_local_mouse_position())
 		var data: Array = g.Arsenal.TECH[index] if human else g.MUTATIONS[id]
 		var rank: int = g.rig.rank[index] if human else g.evolution.ranks[index]
-		g.draw_rect(box,Color("0b0b10"))
-		g.draw_rect(box,Color(c,.13 if hover else .035))
+		g.draw_rect(box,Color("0c0f10"))
+		g.draw_rect(box,Color(c,.088 if hover else .014))
 		g.draw_rect(box,c if hover else Color(c,.55),false,2 if hover else 1)
 		g.label_at("0%d"%(i+1),x-139,237,15,c)
 		g.label_at("ТЕХНИКА" if human else "УЛЕЙ    +%d%%"%mini(20,100-bond),x,239,15,c,true)
-		g.glow(Vector2(x,309),90,Color(c,.16))
+		g.glow(Vector2(x,309),90,Color(c,.09))
 		relic(g,index if human else 6+index,Vector2(x,309),123)
 		g.label_at(("Модуль" if human else g.Evolution.NAMES[index])+"    %d  >  %d"%[rank,rank+1],x,391,15,c,true)
 		g.serif(data[0],x,431,23)

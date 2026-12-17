@@ -2,7 +2,7 @@ extends RefCounted
 
 enum { NERVE, HEART, BONE }
 const NAMES := ["Синапс", "Симбионт", "Химера"]
-const COLORS := [Color("72ffda"), Color("ff7989"), Color("cd9dff")]
+const COLORS := [Color("9ed0c5"), Color("e58c77"), Color("b8a2cf")]
 const BONUS := ["Радиус резонанса +80", "+1 ОЗ за 18 убийств", "Урон возврата +30%"]
 const BRANCH := [BONE, HEART, NERVE, HEART, BONE, NERVE, HEART, BONE, NERVE, NERVE]
 

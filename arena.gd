@@ -2,8 +2,6 @@ extends Node2D
 
 const World := preload("res://world/stage.gd")
 const Campaign := preload("res://campaign.gd")
-const KEYART := preload("res://assets/keyart.png")
-const CHOIR := preload("res://assets/choir.png")
 const SERIF := preload("res://assets/NotoSerif-Regular.ttf")
 const Arsenal := preload("res://arsenal.gd")
 const Refuge := preload("res://refuge.gd")
@@ -34,9 +32,6 @@ const FIELD := Rect2(68,70,1144,580)
 const CENTER := Vector2(640,360)
 const Evolution := preload("res://evolution.gd")
 const Waves := preload("res://waves.gd")
-const FORMS := preload("res://assets/evolution.png")
-const NEW_REGIONS := [Rect2(0,0,627,557),Rect2(640,0,611,571),
-	Rect2(0,590,621,614),Rect2(627,581,627,630)]
 const MODE_RECT := Rect2(89,468,365,44)
 const ARCHIVE_RECT := Rect2(89,524,365,44)
 const REROLL_RECT := Rect2(510,598,260,45)
@@ -46,8 +41,8 @@ var waves := Waves.new()
 var elites_killed := 0
 var boss_at := Waves.BOSS_TIME
 var boss_health := 6000.0
-const MINT := Color("72ffda")
-const RED := Color("ff3752")
+const MINT := Color("9cd8cd")
+const RED := Color("d8483b")
 const BONE := Color("f0e5d1")
 const DIM := Color("ada89e")
 const MUTATIONS := [
@@ -126,8 +121,7 @@ var xp := 0
 var goal := 6
 var spawn_cd := 0.0
 var next_beat := 0.0
-const AMBER := Color("ffad43")
-const REAPER_TEXTURE := preload("res://assets/reaper.png")
+const AMBER := Color("ecae5a")
 const WINDUP := .84
 const RUSH := .4
 var next_reaper := 15.0
@@ -158,11 +152,15 @@ func _ready():
 	init_art()
 	add_child(stage)
 	stage.visible = false
+	add_child(stage.shrine)
+	stage.shrine.prepare(stage.noise)
+	stage.shrine.visible = false
 	grade.size = Vector2(1280,720)
 	grade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	grade.show_behind_parent = true
 	var material := ShaderMaterial.new()
 	material.shader = preload("res://world/grade.gdshader")
+	material.set_shader_parameter("grain",stage.noise)
 	grade.material = material
 	grade.visible = false
 	add_child(grade)
@@ -363,12 +361,12 @@ func _process(dt):
 			var step := minf(remaining,1.0/90)
 			tick(step, movement(), stage.ground(get_local_mouse_position()), auto_fire or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
 			remaining -= step
-	stage.visible = mode in [Mode.LIVE,Mode.PICK,Mode.PAUSE,Mode.DEAD,Mode.WON]
-	grade.visible = stage.visible
-	if stage.visible:
-		stage.sync(self)
-		grade.material.set_shader_parameter("clock",elapsed)
-		grade.material.set_shader_parameter("bond",rig.bond*.01)
+	var combat := mode in [Mode.LIVE,Mode.PICK,Mode.PAUSE,Mode.DEAD,Mode.WON]
+	stage.present(self,combat,dt)
+	grade.visible = true
+	grade.material.set_shader_parameter("indoor",not combat)
+	grade.material.set_shader_parameter("clock",elapsed if combat else clock)
+	grade.material.set_shader_parameter("bond",rig.bond*.01 if combat else 0.)
 	if music_ready:
 		audio.mix(self,dt)
 	queue_redraw()
@@ -1019,11 +1017,6 @@ func temple(dt: float):
 func pellet(e: Enemy, dir: Vector2, speed: float):
 	bullets.append({"p":e.pos+dir*e.radius,"v":dir*speed})
 
-const ATLAS := preload("res://assets/actors.png")
-const REGIONS := [
-	Rect2(18,25,530,540), Rect2(564,0,688,626),
-	Rect2(95,772,365,360), Rect2(682,628,430,624)
-]
 var halo := GradientTexture2D.new()
 var font := ThemeDB.fallback_font
 
@@ -1037,25 +1030,6 @@ func init_art():
 
 func glow(point: Vector2, size: float, tint: Color):
 	draw_texture_rect(halo,Rect2(point-Vector2.ONE*size,Vector2.ONE*size*2),false,tint)
-
-func actor(id: int, point: Vector2, size: float, facing: Vector2, flash := false):
-	var texture: Texture2D = ATLAS
-	var rect: Rect2
-	if id >= 5:
-		texture = FORMS
-		rect = NEW_REGIONS[id-5]
-	elif id == 4:
-		texture = REAPER_TEXTURE
-		rect = Rect2(Vector2.ZERO,texture.get_size())
-	else:
-		rect = REGIONS[id]
-	var scale_factor := size/rect.size.y
-	glow(point+Vector2(2,8),size*.63,Color(0,0,0,.95))
-	draw_set_transform(point,facing.angle()-PI/2)
-	var extent := rect.size*scale_factor
-	var tint := Color(2.6,2.6,2.6) if flash else Color.WHITE
-	draw_texture_rect_region(texture,Rect2(-extent*.5,extent),rect,tint)
-	draw_set_transform(Vector2.ZERO)
 
 func label_at(s: String, x: float, y: float, size: int, color := BONE, center := false):
 	var point := Vector2(x,y)
@@ -1097,14 +1071,13 @@ func _draw():
 		lobby()
 		return
 	for side in [-1,1]:
-		var light := Color("b788ff") if second else Color("ff4822")
+		var light := Color("ffc05f") if second else Color("ff4e1f")
 		for i in 3:
-			var p := Vector2(640+side*(471+i*68),145+i*213)
-			glow(p,133,Color(light,.115+.04*sin(i+elapsed*3)))
-			glow(p,48,Color(light,.15))
-		var candle := Vector2(640+side*83,89)
-		glow(candle,89,Color(AMBER,.24+.034*sin(elapsed*7)))
-		glow(candle,24,Color(AMBER,.32))
+			var p := stage.camera.unproject_position(Vector3(side*5.87,.26,-2.76+i*2.48))
+			glow(p,107,Color(light,.29+.044*sin(i+elapsed*3)))
+			glow(p,36,Color(light,.31))
+		glow(stage.camera.unproject_position(Vector3(side*2.67,.64,-3.94)),87,Color("79c9df5a"))
+	glow(stage.camera.unproject_position(Vector3(0,.59,-3.99)),92,Color("ff572555"))
 	rig.draw(self)
 	for i in 68:
 		var p := Vector2(fposmod(i*237+sin(i+elapsed*.68)*28,1280),664-fmod(elapsed*(6+i%19)+i*397,630))
@@ -1119,6 +1092,9 @@ func _draw():
 		circle_on_plane(nova_center,116*nova/1.15,RED,3)
 	for e in enemies:
 		var p := project(e.pos)
+		if e.kind==Kind.NURSE:
+			var crown := World.world(e.pos,2.47)-Vector3(e.face.x,0,e.face.y)*.38
+			glow(stage.camera.unproject_position(crown),39,Color(1.,.11,.023,.30+.08*sin(elapsed*6)))
 		if e.kind == Kind.CANTOR and e.charge>0:
 			draw_dashed_line(project(e.pos),project(e.target),Campaign.GLOW[1],2,9)
 			circle_on_plane(e.target,18+e.charge*13,Campaign.GLOW[1],2)
@@ -1151,25 +1127,34 @@ func _draw():
 	for p in particles:
 		draw_line(project(p.p),project(p.p-p.v*.035),Color(p.color,p.life*2.6),2,true)
 	var hero := project(pos)
-	glow(hero,47,Color(tint(),.16))
+	glow(hero,44,Color(tint(),.09))
 	if kick > 0:
-		glow(project(pos+aim*29),37,Color(AMBER,kick*.87))
+		var muzzle := project(pos+aim*42)
+		glow(muzzle,36,Color(AMBER,kick*.82))
+		var tip := project(pos+aim*(46+kick*15))
+		draw_line(muzzle,tip,Color(BONE,kick),2.2,true)
 	circle_on_plane(pos,24,Color(MINT,.9 if invuln>0 else .45),1.2)
-	draw_circle(hero,3,MINT)
+	draw_circle(hero,2.5,MINT,true,-1,true)
 	if frenzy>0:
 		circle_on_plane(pos,39+sin(elapsed*14)*4,AMBER,2)
 	for b in bullets:
 		var loc := project(b.p)
-		glow(loc,17,Color(1,.03,.1,.76))
-		draw_circle(loc,5.5,RED)
-		draw_circle(loc,2.8,Color("ffe4d9"))
+		var speed: Vector2 = b.v
+		draw_line(project(b.p-speed.normalized()*14),loc,Color("fa422269"),3,true)
+		glow(loc,16,Color(1,.074,.02,.68))
+		draw_circle(loc,5.5,Color("ff4732"),true,-1,true)
+		draw_circle(loc,2.8,Color("fff0cf"),true,-1,true)
 	for m in marks:
 		var loc := project(m.p)
 		label_at(m.caption,clampf(loc.x,80,1200),maxf(84,loc.y-42-(.75-m.life)*42),17,Color(m.tint,minf(1,m.life*3)),true)
 	hud()
 	if mode == Mode.LIVE:
 		var mouse := get_local_mouse_position()
-		draw_arc(mouse,10,0,TAU,32,MINT,1.5,true)
+		for j in 4:
+			var angle := j*PI/2
+			draw_arc(mouse,10,angle+.23,angle+1.34,12,BONE,1.2,true)
+			var d := Vector2.RIGHT.rotated(angle)
+			draw_line(mouse+d*7,mouse+d*14,MINT,1.,true)
 		draw_circle(mouse,2,MINT)
 	else:
 		overlay()
@@ -1178,16 +1163,19 @@ func player_sprite() -> int:
 	return 5+evolution.form if evolution.form >= 0 else 0
 
 func hud():
-	draw_rect(Rect2(0,0,1280,60),Color("090a0bf2"))
-	rule(640,60,640,Color("af8664"))
-	rule(640,664,640,Color("af8664"))
+	draw_rect(Rect2(0,0,1280,60),Color("070a0beb"))
+	rule(640,60,640,Color("856e4d"))
+	rule(640,664,640,Color("856e4d"))
 	var form := evolution.form
 	label_at(Evolution.NAMES[form].to_upper() if form >= 0 else rig.path().to_upper(),22,25,13,Evolution.COLORS[form] if form >= 0 else BONE)
 	label_at("РОЙ   %02d" % (capacity-needles.size()),25,47,13,MINT)
 	for i in max_hp:
-		draw_rect(Rect2(117+i*186.0/max_hp,14,184.0/max_hp-2,12),RED if i<hp else Color("45242b"))
+		var cell := Rect2(117+i*186.0/max_hp,16,184.0/max_hp-2,9)
+		draw_rect(cell,Color("ad352e") if i<hp else Color("381c1b"))
+		if i<hp:
+			draw_line(cell.position,cell.position+Vector2.RIGHT*cell.size.x,Color("f48263"))
 	for i in capacity:
-		draw_rect(Rect2(117+i*186.0/capacity,36,184.0/capacity-2,8),MINT if i<capacity-needles.size() else Color("20332f"))
+		draw_rect(Rect2(117+i*186.0/capacity,36,184.0/capacity-2,6),MINT if i<capacity-needles.size() else Color("20332f"))
 	if choir_started:
 		for i in 3:
 			var x := 435+i*145
@@ -1202,8 +1190,9 @@ func hud():
 		var part := mini(2,int(chapter_clock/40))
 		label_at("СОБОР    /    "+Campaign.TEMPLE[part].to_upper()+"    %02d с" % ceili(120-chapter_clock),640,34,16,Color("e8c6ff"),true)
 	elif nurse:
-		label_at("К О Р М И Л И Ц А    /    %02d" % nurse.phase,640,26,16,BONE,true)
+		serif("КОРМИЛИЦА    /    %02d" % nurse.phase,640,26,18,BONE)
 		draw_rect(Rect2(432,37,416,6),Color("482228"))
+		rule(640,48,208,Color("936a4d"))
 		draw_rect(Rect2(432,37,416*maxf(0,nurse.hp/nurse.max_hp),6),RED)
 	elif quick:
 		label_at("Б Л И Ц    /    0 1",640,35,16,BONE,true)
@@ -1221,7 +1210,7 @@ func hud():
 	label_at("УРОВЕНЬ   %02d" % level,960,25,13)
 	draw_rect(Rect2(960,37,122,5),Color("343433"))
 	draw_rect(Rect2(960,37,122*minf(1,float(xp)/goal),5),MINT)
-	label_at("%02d:%02d"%[int(elapsed/60),int(elapsed)%60],1140,40,28)
+	serif("%02d:%02d"%[int(elapsed/60),int(elapsed)%60],1195,40,27)
 	draw_rect(Rect2(0,664,1280,56),Color("080a0be8"))
 	label_at("ПРОБЕЛ   /   РЫВОК",26,688,14,MINT if dash_cd<=0 else DIM)
 	draw_rect(Rect2(26,699,150*(1-dash_cd/dash_delay),3),MINT)
@@ -1275,11 +1264,11 @@ func card_rect(i: int) -> Rect2:
 func button(caption: String):
 	var rect := button_rect()
 	var hover := rect.has_point(get_local_mouse_position())
-	draw_rect(rect,MINT if hover else Color("102720"))
-	draw_rect(rect,MINT,false,1)
-	label_at(caption,rect.get_center().x,rect.position.y+36,17,Color.BLACK if hover else MINT,true)
+	draw_rect(rect,GOLD if hover else Color("231d15"))
+	draw_rect(rect,GOLD,false,1)
+	label_at(caption,rect.get_center().x,rect.position.y+36,17,Color.BLACK if hover else GOLD,true)
 
-const GOLD := Color("d7b582")
+const GOLD := Color("cfaf7b")
 func serif(s: String,x: float,y: float,size: int,c := BONE,center := true):
 	var point := Vector2(x,y)
 	if center:
@@ -1293,40 +1282,64 @@ func rule(x: float,y: float,length: float,color := GOLD):
 	draw_polyline(PackedVector2Array([Vector2(x-5,y),Vector2(x,y-5),Vector2(x+5,y),Vector2(x,y+5),Vector2(x-5,y)]),color,1.5,true)
 
 func backdrop():
-	draw_texture_rect(KEYART,Rect2(0,0,1280,720),false)
-	for i in 110:
+	var camera := stage.shrine.eye
+	var eclipse := camera.unproject_position(Vector3(0,2.48,0))
+	var title_view := mode==Mode.TITLE
+	var r := eclipse.distance_to(camera.unproject_position(Vector3(1.66,2.48,0)))
+	var face := camera.unproject_position(Vector3(0,3.06,1.04))
+	glow(face,r*.20,Color(1.,.19,.025,.33+.06*sin(clock*2.)))
+	glow(face,r*.061,Color(1.,.48,.19,.31))
+	draw_line(face-Vector2.UP*r*.067,face+Vector2.UP*r*.067,Color("ffc58d"),maxf(1.3,r*.006),true)
+	for j in 38:
+		var p := eclipse+Vector2.RIGHT.rotated(j*TAU/38.)*r
+		glow(p,r*.52,Color(1,.116,.022,.046+.008*sin(j+clock*2.)))
+	if title_view:
+		for i in 120:
+			draw_rect(Rect2(i*7,0,7,720),Color(.009,.013,.016,.97*(1.-smoothstep(.24,1.,i/120.))))
+	else:
+		for i in [-1,1]:
+			var p := camera.unproject_position(Vector3(i*4.,1.67,1.16))
+			glow(p,234,Color("ffa54234") if i<0 else Color("43c3cb36"))
+			if i<0:
+				for j in 17:
+					var x := -5.28+j*.164
+					if absf(x+4)>.49:
+						var flame := camera.unproject_position(Vector3(x,1.354+.13*sin(j*4.44),1.34))
+						glow(flame,36+4*sin(clock*6+j),Color(1.,.48,.13,.38))
+			else:
+				glow(p+Vector2.UP*88,167,Color(.18,.74,.86,.13))
+	for i in 94:
 		var point := Vector2(fmod(i*317.0+sin(clock*.45+i)*14+38,1280),720-fmod(i*151.0+clock*(8+i%15),720))
-		glow(point,4+i%4,Color(1,.24,.16,.55))
+		glow(point,2+i%4,Color(1,.47,.26,.19+.13*sin(i+clock)))
 
 func title():
 	backdrop()
-	draw_rect(Rect2(0,0,560,720),Color(0,0,0,.14))
-	label_at("P    R    O    J    E    C    T     _",98,147,18,GOLD)
+	label_at("P   R   O   J   E   C   T   _",98,147,18,GOLD)
 	serif("HIVEMIND",85,247,84,BONE,false)
 	rule(313,283,222)
-	label_at("Г Л А В А    I    /    К А Р А Н Т И Н" if quick else "К А Р А Н Т И Н     /     С О Б О Р",94,333,16,MINT)
+	label_at("Г Л А В А    I    /    К А Р А Н Т И Н" if quick else "К А Р А Н Т И Н     /     С О Б О Р",94,333,16,DIM)
 	var hot := button_rect().has_point(get_local_mouse_position())
 	draw_rect(button_rect(),Color("fff0d2") if hot else GOLD)
 	label_at("ENTER        В УБЕЖИЩЕ",272,424,18,Color("111012"),true)
 	for rect in [MODE_RECT,ARCHIVE_RECT]:
 		draw_rect(rect,Color("0b0d10dd"))
-		draw_rect(rect,MINT if rect.has_point(get_local_mouse_position()) else Color("766249"),false,1)
+		draw_rect(rect,GOLD if rect.has_point(get_local_mouse_position()) else Color("514434"),false,1)
 	label_at("TAB      "+("Блиц    /    1 босс" if quick else "Погружение    /    2 босса"),271,496,16,BONE,true)
 	label_at("L      Летопись улья",271,551,16,BONE,true)
 	label_at("M    Звук  "+("выкл" if audio.muted else "вкл")+"        N    Музыка  "+("вкл" if audio.music else "выкл"),90,657,14,DIM)
 	label_at("F11    На весь экран",94,693,13,DIM)
-	label_at("0.3    /    Ц Е Н А   С В Я З И",1060,671,13,GOLD,true)
+	label_at("0.4    /    З А Т М Е Н И Е",1060,671,13,GOLD,true)
 
 func lobby():
 	backdrop()
-	draw_rect(Rect2(0,0,1280,720),Color("080810e9"))
+	draw_rect(Rect2(0,0,1280,720),Color("08090be9"))
 	if mode == Mode.ARCHIVE:
 		serif("Летопись улья",640,135,53)
 		rule(640,175,295)
 		label_at("Победы в погружении   %d      /      Рекорд уничтожений   %d" % [campaign.wins,campaign.best],640,223,19,BONE,true)
 		for i in 3:
 			var x := 316+i*324
-			actor(5+i,Vector2(x,361),164,Vector2.DOWN)
+			hub.relic(self,6+i,Vector2(x,365),154)
 			serif(Campaign.NAMES[i],x,490,28)
 			label_at("ПЕЧАТЬ ПОЛУЧЕНА" if campaign.cleared[i] else "ПЕЧАТЬ ЗАКРЫТА",x,530,14,MINT if campaign.cleared[i] else DIM,true)
 		label_at("Победи Хор каждой атакой. Первая печать даёт дополнительную замену карт.",640,603,17,GOLD,true)
@@ -1360,7 +1373,7 @@ func lobby():
 				glow(top,15,c)
 			draw_arc(root,8,0,TAU,24,c,2,true)
 		else:
-			actor([7,8,6][i],Vector2(x,299),135,Vector2.DOWN)
+			hub.relic(self,[8,6,7][i],Vector2(x,299),135)
 		var data: Array = [Campaign.NAMES[i]]+Campaign.DETAILS[i] if arm else Campaign.GRAFTS[i]
 		serif(data[0],x,408,25,BONE)
 		label_at(data[1],x,451,16,c,true)
@@ -1385,7 +1398,7 @@ func overlay():
 		if rig.bond==0:
 			hub.relic(self,5,Vector2(181,325),220)
 		else:
-			actor(player_sprite(),Vector2(181,325),212,Vector2.DOWN)
+			hub.relic(self,6+maxi(0,evolution.form),Vector2(181,325),182)
 		label_at(Evolution.NAMES[form] if form>=0 else rig.path(),181,478,24,tint,true)
 		if form>=0:
 			label_at(Evolution.BONUS[form],181,510,15,tint,true)
