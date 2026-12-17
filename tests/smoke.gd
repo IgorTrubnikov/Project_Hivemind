@@ -80,12 +80,13 @@ func run():
 	simulate(12000)
 	a.quick = false
 	seed(77)
-	simulate(30000)
+	simulate(49000)
 	test_evolution()
 	test_waves()
 	a.quick = true
 	test_reaper()
 	test_mutations()
+	test_new_systems()
 	root.remove_child(a)
 	a.free()
 	quit(1 if failed else 0)
@@ -135,7 +136,15 @@ func test_mutations():
 func simulate(steps: int):
 	a.start()
 	var saw_pick := false
+	var saw_cocoon := false
 	for i in steps:
+		if a.mode == Arena.Mode.COCOON:
+			saw_cocoon = true
+			a.enter_temple(2)
+		if a.energy>=100:
+			a.awaken()
+		if a.nova>0 and a.nova<.18 and a.dash_cd<=0:
+			a.dash(a.pos.direction_to(Arena.CENTER))
 		if a.mode == Arena.Mode.PICK:
 			saw_pick = true
 			a.pick(3 if a.hp <= 5 and 3 in a.choices else a.choices[0])
@@ -158,6 +167,8 @@ func simulate(steps: int):
 	print("Simulation t=",a.elapsed, " form=",a.evolution.form," elites=",a.elites_killed," kills=",a.kills," hp=",a.hp," mode=",a.mode)
 	check(saw_pick and a.level>=2,"upgrade during simulation")
 	check(a.mode == Arena.Mode.WON, "full simulation victory")
+	if not a.quick:
+		check(saw_cocoon and a.second and a.boss_kills==4, "two chapters and all three voices")
 
 
 func test_evolution():
@@ -225,3 +236,111 @@ func test_waves():
 	for i in 130:
 		a.move_enemies(.01)
 	check(a.interrupts == 1 and a.bullets.is_empty(),"interruption cancels elite counter volley")
+
+func test_new_systems():
+	a.cast_type = 1
+	a.start()
+	a.shoot()
+	check(a.needles.size()==5 and a.capacity==25 and a.needles.front().dir != a.needles.back().dir,"fan attack")
+	a.cast_type = 2
+	a.start()
+	a.enemies.clear()
+	a.aim = Vector2.RIGHT
+	a.shoot()
+	var needle: Arena.Needle = a.needles.front()
+	for i in 232:
+		a.move_needles(.01)
+	check(needle.dir.x>0 and needle.boost==2 and needle.bounces==0,"two banks double Echo damage")
+	a.cast_type = 0
+	a.quick = false
+	a.start()
+	a.elapsed = 2.1
+	a.tick(.01,Vector2.ZERO,a.pos,false)
+	check(a.cysts.size()==1,"cyst spawns")
+	var cyst := a.cysts[0]
+	a.enemies[0].pos = cyst.pos+Vector2.DOWN*70
+	a.shoot()
+	needle = a.needles.front()
+	needle.pos = cyst.pos
+	a.crack_cyst(needle)
+	a.crack_cyst(needle)
+	check(cyst.hp==20,"one hit per pass through cyst")
+	a.recall()
+	a.crack_cyst(needle)
+	check(a.energy==25 and a.cysts.is_empty() and a.kills==1,"return detonates cyst and charges skill")
+	a.awaken()
+	check(a.frenzy==0,"insufficient charge")
+	a.choices = range(10)
+	var remaining := a.campaign.rerolls
+	a.reroll()
+	check(a.choices.slice(0,3).min()>=3 and a.campaign.rerolls==remaining-1,"reroll replaces the full hand")
+	a.pick(3)
+	a.pick(1)
+	a.enter_temple(0)
+	check(a.hp==10 and a.capacity==22 and a.evolution.form==1 and a.enemies.is_empty(),"graft preserves mutations")
+	a.spawn(Arena.Kind.CRAWLER)
+	a.enemies[0].pos = a.pos
+	a.dash(Vector2.RIGHT)
+	check(a.enemies.is_empty(),"spine graft dash")
+	a.start()
+	a.enter_temple(1)
+	for i in 10:
+		a.bullets.append({"p":a.pos+Vector2(i,0),"v":Vector2.ZERO})
+	for i in 3:
+		a.shoot()
+	a.recall()
+	check(a.bullets.size()==2,"mirror graft clears eight nearest bullets")
+	a.start()
+	a.enter_temple(2)
+	a.hp = 2
+	a.energy = 100
+	a.awaken()
+	check(a.hp==5 and a.max_hp==12 and a.frenzy==5 and a.energy==0,"blood graft awakening")
+	a.chapter_clock = 120
+	a.temple(.01)
+	a.move_enemies(.01)
+	check(a.enemies.size()==3 and a.voice_alive(0) and a.voice_alive(1) and a.voice_alive(2),"three choir voices")
+	a.choir_clock = .75
+	a.temple(.01)
+	check(a.bullets.size()==24,"alto ring and soprano fan")
+	a.hit(a.enemies[0],5000)
+	a.choir_clock = 1.5
+	a.temple(.01)
+	check(a.bullets.size()==5 and a.nova>0 and not a.voice_alive(0),"fan and bass warning after alto death")
+	a.hit(a.enemies.back(),5000)
+	check(a.nova<0 and not a.voice_alive(2),"silence bass cancels hazard")
+	a.hit(a.enemies.front(),5000)
+	a.tick(.01,Vector2.ZERO,a.pos,false)
+	check(a.mode==Arena.Mode.WON and a.campaign.cleared[0],"victory seal")
+	a.start()
+	check(a.campaign.rerolls==2 and not a.second and a.graft==-1 and a.energy==0,"new run keeps only meta progress")
+	for point in [Arena.CENTER,Arena.FIELD.position,Arena.FIELD.end]:
+		var projected := a.stage.screen(point)
+		check(a.stage.ground(projected).distance_to(point)<.05,"camera picking "+str(point))
+	var temp := FileAccess.create_temp(FileAccess.READ_WRITE,"hive","cfg",false)
+	var record := Arena.Campaign.new()
+	record.load_progress(temp.get_path())
+	record.record(172,2,true)
+	record.record(77,1,false)
+	var reload := Arena.Campaign.new()
+	reload.load_progress(temp.get_path())
+	check(reload.wins==1 and reload.cleared==[false,false,true] and reload.best==172,"seal and record survive reload")
+	a.enter_temple(0)
+	a.chapter_clock = 3
+	a.spawn_cd = 3.5
+	a.temple(.01)
+	var cantor := a.enemies[0]
+	cantor.cooldown = 0
+	a.move_enemies(.01)
+	check(cantor.kind==Arena.Kind.CANTOR and cantor.charge>0,"cantor locks a target")
+	a.shoot()
+	a.needles[0].pos = cantor.pos
+	a.recall()
+	a.move_needles(.01)
+	for i in 105:
+		a.move_enemies(.01)
+	check(a.bullets.is_empty(),"recall interrupts cantor")
+	cantor.cooldown = 0
+	for i in 105:
+		a.move_enemies(.01)
+	check(a.bullets.size()==7,"uninterrupted cantor fires seven shots")

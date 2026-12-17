@@ -2,12 +2,17 @@ config_version=5
 
 [application]
 config/name="Project_Hivemind"
+config/version="0.2.0"
+config/icon="res://assets/sigil.svg"
+boot_splash/image="res://assets/keyart.png"
+boot_splash/fullsize=true
+boot_splash/bg_color=Color(0.02,0.02,0.03,1)
 run/main_scene="res://arena.tscn"
 
 [display]
 window/size/viewport_width=1280
 window/size/viewport_height=720
-window/stretch/mode="canvas_items"
+window/stretch/mode="viewport"
 window/stretch/aspect="keep"
 
 [rendering]

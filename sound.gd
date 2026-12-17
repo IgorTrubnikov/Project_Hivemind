@@ -46,3 +46,34 @@ func play(key: String, volume := -9.0):
 	voice.pitch_scale = randf_range(.94,1.06)
 	voice.finished.connect(voice.queue_free)
 	voice.play()
+
+const STEMS := [
+	preload("res://assets/music/abyss.ogg"),preload("res://assets/music/iron.ogg"),
+	preload("res://assets/music/alto.ogg"),preload("res://assets/music/soprano.ogg"),
+	preload("res://assets/music/bass.ogg")
+]
+var score: Array[AudioStreamPlayer] = []
+var music := true
+
+func mix(g,dt: float):
+	if DisplayServer.get_name() == "headless":
+		return
+	if score.is_empty():
+		for stem in STEMS:
+			var player := AudioStreamPlayer.new()
+			player.stream = stem
+			player.volume_db = -60
+			add_child(player)
+			player.play()
+			score.append(player)
+	var battle: bool = g.mode == g.Mode.LIVE
+	var targets := [-15,-50,-60,-60,-60]
+	if battle:
+		targets[1] = -11 if g.nurse or g.choir_started or g.frenzy>0 else -17
+		if g.second:
+			for i in 3:
+				targets[2+i] = -17 if g.voice_alive(i) else (-27 if not g.choir_started else -60)
+		elif g.nurse:
+			targets[4] = -19
+	for i in score.size():
+		score[i].volume_db = move_toward(score[i].volume_db,targets[i] if music and not muted else -70,dt*48)
